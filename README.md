@@ -78,9 +78,9 @@ open during an extension update.
 
 ## Build and load locally
 
-Use Node.js 24.15+ on the 24 release line recommended by `.nvmrc`. The project also
-supports Node 22.22.2+ on the 22 line and Node 26+. Use Chromium 116 or later; Chrome
-AI availability depends on the browser, device, and language.
+Use Node.js 26 or later; `.nvmrc` selects the recommended Node 26 release line.
+Use Chromium 116 or later; Chrome AI availability depends on the browser, device,
+and language.
 
 ```sh
 npm ci
@@ -118,12 +118,13 @@ sentence chunks, caches sentence-relative edits, and maps them to document offse
 overlay without replacing page markup. [Popup](src/popup) and [Settings](src/options)
 share [extension-page styles](public/ui.css) and [typed messages](src/shared/messages.ts).
 
-CI checks Node 22, 24, and 26, including a dependency audit. Dependabot proposes weekly
-updates. Keep Node typings aligned with `.nvmrc`. TypeScript 6 and `ts-loader` 9 are
-the latest versions supported by the current lint stack; TypeScript 7 and `ts-loader`
-10 require a compatible `typescript-eslint` release. The `renderkid` override keeps
-the HTML plugin's error formatter on a patched CSS selector without downgrading the
-plugin. When updating inference dependencies, check the [runtime notices](THIRD_PARTY_NOTICES.txt),
+CI runs once on Node 26, including a dependency audit. Dependabot proposes weekly
+updates and groups compatible GitHub Actions updates. Keep Node typings aligned with
+`.nvmrc`. TypeScript 6 and `ts-loader` 9 are the latest versions supported by the
+current lint stack; TypeScript 7 and `ts-loader` 10 require a compatible
+`typescript-eslint` release. The `renderkid` override keeps the HTML plugin's error
+formatter on a patched CSS selector without downgrading the plugin. When updating
+inference dependencies, check the [runtime notices](THIRD_PARTY_NOTICES.txt),
 Webpack loaders, and [packaged assets](scripts/verify-build.mjs). For a release, keep
 package and manifest versions in sync, run the checks, and zip the **contents** of
 `build` with `manifest.json` at the archive root.

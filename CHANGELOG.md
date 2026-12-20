@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Standardized development and CI on Node 26, aligned Node typings, and removed
+  redundant older-Node CI jobs. Compatible GitHub Actions updates are grouped.
+
 ## [1.3.0] — 2026-12-19
 
 ### Added
