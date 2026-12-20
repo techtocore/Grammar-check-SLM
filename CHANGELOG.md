@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] — 2026-12-19
+
 ### Added
 
 - Keyboard access to inline suggestions with **Alt+Shift+G** and **Esc**, and a
@@ -29,9 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and Settings. Update download progress without rebuilding the entire model list.
 - Run non-DOM tests in Node and verify that packaged extension entry points
   and shared styles are present and nonempty.
+- Refreshed compatible development tools and transitive dependencies, and added
+  regression coverage for HTML build errors and real Transformers chat templates.
 
 ### Fixed
 
+- Resolved all npm audit advisories, including the critical `cross-spawn` and
+  vulnerable CSS selector dependencies, without downgrading the HTML plugin.
 - Keep valid short corrections such as “she go home” → “She goes home.” by
   counting word changes separately from case and punctuation. Preserve the
   spacing around independently applicable edits.

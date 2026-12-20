@@ -17,7 +17,7 @@ Apache License 2.0 (licenses/APACHE-2.0.txt)
 MIT License
 -----------
 
-- @huggingface/jinja 0.5.10, Copyright Hugging Face
+- @huggingface/jinja 0.5.13, Copyright Hugging Face
     (licenses/JINJA-MIT.txt)
 - onnxruntime-web 1.31.0-dev.20260914-8d85527a0,
   Copyright Microsoft Corporation

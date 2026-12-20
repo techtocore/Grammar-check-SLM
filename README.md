@@ -118,9 +118,12 @@ sentence chunks, caches sentence-relative edits, and maps them to document offse
 overlay without replacing page markup. [Popup](src/popup) and [Settings](src/options)
 share [extension-page styles](public/ui.css) and [typed messages](src/shared/messages.ts).
 
-CI checks Node 22, 24, and 26. Dependabot proposes weekly updates. Keep TypeScript
-within the lint stack's supported peer range and Node typings aligned with `.nvmrc`.
-When updating inference dependencies, check the [runtime notices](THIRD_PARTY_NOTICES.txt),
+CI checks Node 22, 24, and 26, including a dependency audit. Dependabot proposes weekly
+updates. Keep Node typings aligned with `.nvmrc`. TypeScript 6 and `ts-loader` 9 are
+the latest versions supported by the current lint stack; TypeScript 7 and `ts-loader`
+10 require a compatible `typescript-eslint` release. The `renderkid` override keeps
+the HTML plugin's error formatter on a patched CSS selector without downgrading the
+plugin. When updating inference dependencies, check the [runtime notices](THIRD_PARTY_NOTICES.txt),
 Webpack loaders, and [packaged assets](scripts/verify-build.mjs). For a release, keep
 package and manifest versions in sync, run the checks, and zip the **contents** of
 `build` with `manifest.json` at the archive root.

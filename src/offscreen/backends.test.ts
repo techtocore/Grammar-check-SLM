@@ -41,7 +41,7 @@ vi.mock('../shared/model-cache', () => ({
   markModelDownloadStarted: mocks.markModelDownloadStarted,
 }));
 
-import { env } from '@huggingface/transformers';
+import { env, type PreTrainedTokenizer } from '@huggingface/transformers';
 import { getPreset } from '../shared/models';
 import { buildCorrectionRequest } from '../core/prompt';
 import { downloadTransformersModel, PromptApiBackend, TransformersBackend } from './backends';
@@ -84,6 +84,50 @@ describe('downloadTransformersModel', () => {
     expect(prompt).toHaveBeenCalledWith(buildCorrectionRequest('How is you doing?'), { signal });
     expect(childSession.destroy).toHaveBeenCalledOnce();
     await backend.dispose();
+  });
+
+  it('renders correction prompts with the installed Transformers chat template engine', async () => {
+    const { PreTrainedTokenizer: Tokenizer } = await vi.importActual<{
+      PreTrainedTokenizer: typeof PreTrainedTokenizer;
+    }>('@huggingface/transformers');
+    const tokenizer = new Tokenizer(
+      {
+        version: '1.0',
+        truncation: null,
+        padding: null,
+        added_tokens: [],
+        normalizer: null,
+        pre_tokenizer: { type: 'Whitespace' },
+        post_processor: null,
+        decoder: null,
+        model: { type: 'WordLevel', vocab: { '[UNK]': 0 }, unk_token: '[UNK]' },
+      },
+      {
+        chat_template: [
+          '{% for message in messages %}',
+          '<|im_start|>{{ message.role }}\n{{ message.content }}<|im_end|>\n',
+          '{% endfor %}',
+          '{% if add_generation_prompt %}<|im_start|>assistant\n',
+          '{% if enable_thinking is defined and not enable_thinking %}<think>\n\n</think>\n\n{% endif %}',
+          '{% endif %}',
+        ].join(''),
+      },
+    );
+
+    const messages = [
+      { role: 'system', content: 'Correct grammar only.' },
+      { role: 'user', content: 'How is you doing?' },
+    ];
+    const options = {
+      tokenize: false,
+      add_generation_prompt: true,
+      enable_thinking: false,
+    } as const;
+    const prompt = tokenizer.apply_chat_template(messages, options);
+
+    expect(prompt).toContain('<|im_start|>system\nCorrect grammar only.<|im_end|>\n');
+    expect(prompt).toContain('<|im_start|>user\nHow is you doing?<|im_end|>\n');
+    expect(prompt).toMatch(/<\|im_start\|>assistant\n<think>\n\n<\/think>\n\n$/);
   });
 
   it('interrupts only the obsolete generation and never returns its partial output', async () => {

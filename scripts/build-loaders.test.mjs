@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import test from 'node:test';
 import stripTransformersNodeImportMeta from './strip-transformers-node-import-meta.cjs';
 import stripOnnxBuildPath from './strip-onnx-build-path.cjs';
 
+const require = createRequire(import.meta.url);
+const htmlWebpackErrors = require('html-webpack-plugin/lib/errors.js');
 const transformers = await readFile(
   new URL('../node_modules/@huggingface/transformers/dist/transformers.web.js', import.meta.url),
   'utf8',
@@ -28,6 +31,13 @@ test('ONNX loader removes fallback metadata but preserves bundler-resolved WASM 
   assert.ok(!output.includes('import.meta.url>"file:"'));
   assert.ok(output.includes('new URL("ort.webgpu.bundle.min.mjs",import.meta.url)'));
   assert.ok(output.includes('new URL("ort-wasm-simd-threaded.asyncify.wasm",import.meta.url)'));
+});
+
+test('HTML plugin renders build errors with the patched CSS selector dependency', () => {
+  const error = new Error('Dependency update test');
+  const output = htmlWebpackErrors(error, 'webpack:///./').toString();
+  assert.match(output, /Error: Dependency update test/);
+  assert.match(output, /build-loaders\.test\.mjs/);
 });
 
 test('build loaders fail closed when upstream expressions disappear', () => {
