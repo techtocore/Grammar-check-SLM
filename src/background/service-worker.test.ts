@@ -119,6 +119,17 @@ describe('service worker routing', () => {
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
+  it('requests early results only for the first inline pass', async () => {
+    const { dispatch, sendMessage } = await worker();
+    await dispatch({ ...request, type: 'check' }, site);
+    await dispatch({ ...request, type: 'check', startOffset: 5 }, site);
+    await dispatch({ ...request, type: 'correct' }, popup);
+    const checks = sendMessage.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.type === 'check');
+    expect(checks.map((message) => message.earlyResult)).toEqual([true, false, false]);
+  });
+
   it('does not start a runner for a check cancelled while waiting for settings', async () => {
     const { dispatch, sendMessage } = await worker();
     const checking = dispatch({ ...request, type: 'check' }, site);

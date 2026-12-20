@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Show the first inline suggestions before waiting for another uncached sentence.
+  Keep cached results together and return complete text for manual corrections.
 - Cancel outdated website and editor checks when the text changes, without
   cancelling another field's work or interrupting shared model initialization.
 - Stream sentence chunks per pass, reuse segmenters and sentence-relative
@@ -30,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keep valid short corrections such as “she go home” → “She goes home.” by
+  counting word changes separately from case and punctuation. Preserve the
+  spacing around independently applicable edits.
 - Block remote metadata lookups during cache-only warmup and recognize missing
   model configuration, tokenizer files, or graphs as an incomplete download.
 - Reject model rewrites that change numbers, email addresses, web links, or

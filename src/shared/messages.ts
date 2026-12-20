@@ -174,6 +174,8 @@ export type OffscreenMessage =
       requestId: string;
       text: string;
       startOffset?: number;
+      /** Return visible suggestions before starting another uncached inference. */
+      earlyResult?: boolean;
     }
   | { type: 'config'; target: 'offscreen'; config: RunnerConfig }
   | {
@@ -394,7 +396,12 @@ export function isOffscreenMessage(msg: unknown): msg is OffscreenMessage {
     case 'check:cancel':
       return hasText(msg.requestId);
     case 'check':
-      return hasText(msg.requestId) && typeof msg.text === 'string' && isOffset(msg.startOffset);
+      return (
+        hasText(msg.requestId) &&
+        typeof msg.text === 'string' &&
+        isOffset(msg.startOffset) &&
+        (msg.earlyResult === undefined || typeof msg.earlyResult === 'boolean')
+      );
     case 'config':
       return isRunnerConfig(msg.config);
     case 'download':

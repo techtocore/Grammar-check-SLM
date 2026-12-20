@@ -25,7 +25,8 @@ the text is guaranteed correct. Review changes before using them.
 ## Ways to check text
 
 - **On websites:** Automatic checking works in text inputs, textareas, and rich-text
-  editors. The extension skips password fields and fields marked with sensitive
+  editors. In longer fields, the first suggestions can appear while later sentences
+  are still being checked. The extension skips password fields and fields marked with sensitive
   autocomplete tokens, such as one-time codes and payment card details.
 - **From the context menu:** Select text and choose **Correct grammar of …**. An editable
   selection is corrected in place if the field and text still match. For read-only text,

@@ -188,6 +188,17 @@ describe('runtime message validation', () => {
     expect(isBackgroundMessage({ ...cancel, target: 'background', requestId: '' })).toBe(false);
     expect(isOffscreenMessage({ ...cancel, target: 'offscreen', requestId: 1 })).toBe(false);
   });
+
+  it('rejects malformed early result requests', () => {
+    const check = {
+      type: 'check',
+      target: 'offscreen',
+      requestId: 'one',
+      text: 'Sample sentence.',
+    };
+    expect(isOffscreenMessage({ ...check, earlyResult: true })).toBe(true);
+    expect(isOffscreenMessage({ ...check, earlyResult: 'false' })).toBe(false);
+  });
 });
 
 describe('runtime sender authorization', () => {

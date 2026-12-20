@@ -169,9 +169,11 @@ describe('Corrector', () => {
       .mockResolvedValue('She goes home.');
     const corrector = new Corrector(vi.fn(), () => [() => fakeBackend(generate)]);
     await corrector.setConfig(CONFIG);
-    const first = corrector.correct('She go home. Ignore the next sentence.', 0, active.signal);
+    const first = corrector.correct('She go home. Ignore the next sentence.', 0, {
+      signal: active.signal,
+    });
     await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce());
-    const second = corrector.correct('Obsolete queued text.', 0, queued.signal);
+    const second = corrector.correct('Obsolete queued text.', 0, { signal: queued.signal });
     const latest = corrector.correct('She go home.');
     queued.abort();
     active.abort();
@@ -196,7 +198,9 @@ describe('Corrector', () => {
       () => fakeBackend(generate, 'wasm', undefined, load),
     ]);
     await corrector.setConfig(CONFIG);
-    await expect(corrector.correct('Old text only.', 0, controller.signal)).rejects.toMatchObject({
+    await expect(
+      corrector.correct('Old text only.', 0, { signal: controller.signal }),
+    ).rejects.toMatchObject({
       name: 'AbortError',
     });
     await corrector.correct('She go home.');
@@ -226,6 +230,50 @@ describe('Corrector', () => {
     expect(second.nextOffset).toBe(text.length);
     expect(second.corrections.some((correction) => correction.start > first.nextOffset)).toBe(true);
     expect(generate).toHaveBeenCalledTimes(61);
+  });
+
+  it('returns inline suggestions before the next uncached sentence and resumes at the exact source offset', async () => {
+    const generate = vi.fn((sentence: string) =>
+      Promise.resolve(sentence.replace(' go ', ' goes ')),
+    );
+    const corrector = new Corrector(vi.fn(), () => [() => fakeBackend(generate)]);
+    await corrector.setConfig(CONFIG);
+    const text = 'All is well. She go home.\nShe go home.   He go too. It looks fine.';
+    const first = await corrector.correct(text, 0, { earlyResult: true });
+    expect(first.complete).toBe(false);
+    expect(first.nextOffset).toBe(text.indexOf('He go too.'));
+    expect(first.corrections).toHaveLength(2);
+    expect(generate.mock.calls.map(([sentence]) => sentence)).toEqual([
+      'All is well.',
+      'She go home.',
+    ]);
+
+    const rest = await corrector.correct(text, first.nextOffset);
+    expect(rest.complete).toBe(true);
+    expect(applyCorrections(text, [...first.corrections, ...rest.corrections])).toBe(
+      'All is well. She goes home.\nShe goes home.   He goes too. It looks fine.',
+    );
+    const cached = await corrector.correct(text, 0, { earlyResult: true });
+    expect(cached.complete).toBe(true);
+    expect(cached.corrections).toEqual([...first.corrections, ...rest.corrections]);
+    expect(generate).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not split a clean inline pass or a manual correction into extra messages', async () => {
+    const generate = vi.fn((sentence: string) =>
+      Promise.resolve(sentence.replace(' go ', ' goes ')),
+    );
+    const corrector = new Corrector(vi.fn(), () => [() => fakeBackend(generate)]);
+    await corrector.setConfig(CONFIG);
+    await expect(
+      corrector.correct('It is fine. All is well.', 0, { earlyResult: true }),
+    ).resolves.toMatchObject({
+      corrections: [],
+      complete: true,
+    });
+    const manual = await corrector.correct('She go home. He go too.');
+    expect(manual.complete).toBe(true);
+    expect(manual.corrections).toHaveLength(2);
   });
 
   it('quietly falls back to the local backend when Chrome AI is not ready', async () => {

@@ -1,6 +1,5 @@
 import type { Correction, Edit, Sentence, WordToken } from './types';
 import { alignWords } from './diff';
-import { countWords } from './tokenize';
 
 export interface AssembleOptions {
   /**
@@ -158,12 +157,9 @@ function preservesLiterals(source: string, candidate: string): boolean {
   );
 }
 
-/** Levenshtein distance only needs one row and the changed middle of each string. */
-function characterSimilarity(source: string, candidate: string): number {
-  let left = normalizedCharacters(source);
-  let right = normalizedCharacters(candidate);
-  if (left === right) return 1;
-  if (!left || !right) return 0;
+/** One-row Levenshtein distance over the changed middle of two strings or word lists. */
+function editDistance(left: string | readonly string[], right: string | readonly string[]): number {
+  if (left === right) return 0;
   if (right.length > left.length) [left, right] = [right, left];
   let start = 0;
   let end = right.length;
@@ -171,7 +167,7 @@ function characterSimilarity(source: string, candidate: string): number {
   while (start < end && left[start] === right[start]) start++;
   while (end > start && left[end + delta - 1] === right[end - 1]) end--;
   const width = end - start;
-  if (!width) return 1 - delta / left.length;
+  if (!width) return delta;
 
   const row = new Uint32Array(width + 1);
   for (let j = 0; j <= width; j++) row[j] = j;
@@ -185,7 +181,14 @@ function characterSimilarity(source: string, candidate: string): number {
       diagonal = above;
     }
   }
-  return 1 - row[width]! / left.length;
+  return row[width]!;
+}
+
+function characterSimilarity(source: string, candidate: string): number {
+  const left = normalizedCharacters(source);
+  const right = normalizedCharacters(candidate);
+  const length = Math.max(left.length, right.length);
+  return length ? 1 - editDistance(left, right) / length : 1;
 }
 
 function normalizedWord(token: WordToken): string {
@@ -290,28 +293,6 @@ function introducesFirstPerson(source: readonly string[], candidate: readonly st
   return candidate.some((word) => isFirstPerson(word) && !existing.has(compactWord(word)));
 }
 
-/** Both lists are in source order, so each word need only be visited once. */
-function changedWordCount(
-  words: readonly WordToken[],
-  edits: readonly Edit[],
-  locale: string,
-): number {
-  let changed = 0;
-  let index = 0;
-  for (const edit of edits) {
-    if (edit.kind === 'insert') {
-      changed += countWords(edit.suggestion, locale);
-      continue;
-    }
-    while (index < words.length && words[index]!.end <= edit.start) index++;
-    while (index < words.length && words[index]!.start < edit.end) {
-      changed++;
-      index++;
-    }
-  }
-  return changed;
-}
-
 /** Return sentence-relative edits so repeated sentences can reuse the entire analysis. */
 export function sentenceEdits(
   source: string,
@@ -338,14 +319,11 @@ export function sentenceEdits(
 
   const { edits, sourceWords, targetWords } = alignWords(source, candidate, locale);
   if (!edits.length) return [];
-  if (
-    sourceWords.length >= 3 &&
-    changedWordCount(sourceWords, edits, locale) / sourceWords.length >= maxWordRatio
-  ) {
-    return [];
-  }
   const from = sourceWords.map(normalizedWord);
   const to = targetWords.map(normalizedWord);
+  // Count actual word changes, not display spans: a capital and a full stop
+  // aren't rewritten words, but extra words within a replacement still count.
+  if (from.length >= 3 && editDistance(from, to) / from.length >= maxWordRatio) return [];
   if (!sameValues(negations(from), negations(to))) return [];
   if (!preservesQuestionIntent(source, candidate, locale, from, to)) return [];
   if (introducesFirstPerson(from, to)) return [];

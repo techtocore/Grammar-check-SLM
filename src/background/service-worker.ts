@@ -202,6 +202,8 @@ async function handleCheck(
       requestId,
       text,
       startOffset,
+      // Only inline clients render partial results. Split at most once per check.
+      earlyResult: source !== 'manual' && startOffset === 0,
     });
   } finally {
     signal?.removeEventListener('abort', cancel);

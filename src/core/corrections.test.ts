@@ -22,6 +22,29 @@ describe('assembleCorrections', () => {
     expect(assembleCorrections(text, sentences, ['This is fine.'])).toEqual([]);
   });
 
+  it.each([
+    ['she go home', 'She goes home.'],
+    ['we was late', 'We were late.'],
+    ['he dont know', "He doesn't know."],
+    ['i has a apple', 'I have an apple.'],
+    ['how is you', 'How are you?'],
+  ])('does not mistake capitalization and punctuation for a rewrite: %s', (source, target) => {
+    const edits = assembleCorrections(source, segmentSentences(source), [target]);
+    expect(applyCorrections(source, edits)).toBe(target);
+  });
+
+  it('still rejects a full lexical rewrite with similar spelling', () => {
+    const text = 'The cat sat.';
+    expect(assembleCorrections(text, segmentSentences(text), ['Then cats sit.'])).toEqual([]);
+  });
+
+  it('counts extra words hidden inside a punctuation replacement', () => {
+    const text = 'We met yesterday.';
+    expect(
+      assembleCorrections(text, segmentSentences(text), ['We met yesterday at tea time.']),
+    ).toEqual([]);
+  });
+
   it('skips low-confidence rewrites (hallucination guard)', () => {
     const text = 'The cat sat.';
     const sentences = segmentSentences(text);

@@ -2,7 +2,7 @@ import { sentenceChunks } from '../core/segment';
 import { offsetEdits, sentenceEdits } from '../core/corrections';
 import { cleanModelOutput } from '../core/prompt';
 import { LRUCache } from '../core/cache';
-import type { Correction, Edit, Sentence } from '../core/types';
+import type { Correction, Edit } from '../core/types';
 import type {
   CorrectionBatch,
   LoadPolicy,
@@ -283,7 +283,11 @@ export class Corrector {
     });
   }
 
-  async correct(text: string, startOffset = 0, signal?: AbortSignal): Promise<CorrectionBatch> {
+  async correct(
+    text: string,
+    startOffset = 0,
+    { signal, earlyResult = false }: { signal?: AbortSignal; earlyResult?: boolean } = {},
+  ): Promise<CorrectionBatch> {
     this.lastActivityAt = Date.now();
     const requestedCacheGeneration = this.cacheGeneration;
     return this.runExclusive(async () => {
@@ -295,21 +299,22 @@ export class Corrector {
       if (!config) throw new Error('Runner is not configured');
 
       const offset = Math.min(Math.max(0, startOffset), text.length);
-      const sentences: Sentence[] = [];
-      let hasMore = false;
-      for (const chunk of sentenceChunks(text, config.language, MAX_SENTENCE_LEN, offset)) {
-        if (sentences.length === MAX_SENTENCES_PER_PASS) {
-          hasMore = true;
-          break;
-        }
-        sentences.push(chunk);
-      }
-
       const corrections: Correction[] = [];
-      for (const sentence of sentences) {
+      let processed = 0;
+      let nextOffset = text.length;
+      for (const sentence of sentenceChunks(text, config.language, MAX_SENTENCE_LEN, offset)) {
         signal?.throwIfAborted();
         // A single extended grapheme can exceed the model's entire input budget.
-        if (sentence.text.length < 2 || sentence.text.length > MAX_SENTENCE_LEN) continue;
+        const checkable = sentence.text.length >= 2 && sentence.text.length <= MAX_SENTENCE_LEN;
+        if (
+          processed === MAX_SENTENCES_PER_PASS ||
+          (earlyResult && corrections.length > 0 && checkable && !this.cache.has(sentence.text))
+        ) {
+          nextOffset = sentence.start;
+          break;
+        }
+        processed++;
+        if (!checkable) continue;
         const edits = await this.correctSentence(
           sentence.text,
           config.language,
@@ -318,12 +323,12 @@ export class Corrector {
         );
         corrections.push(...offsetEdits(edits, sentence.start));
       }
-      const nextOffset = hasMore ? (sentences.at(-1)?.end ?? text.length) : text.length;
+      const complete = nextOffset === text.length;
       log.debug(
-        `Corrected ${sentences.length} segment(s) → ${corrections.length} suggestion(s)` +
-          `${hasMore ? ` (next offset ${nextOffset})` : ''}.`,
+        `Corrected ${processed} segment(s) → ${corrections.length} suggestion(s)` +
+          `${complete ? '' : ` (next offset ${nextOffset})`}.`,
       );
-      return { corrections, nextOffset, complete: !hasMore };
+      return { corrections, nextOffset, complete };
     });
   }
 

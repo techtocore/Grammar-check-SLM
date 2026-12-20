@@ -8,6 +8,15 @@ function tokens(text: string, locale?: string) {
   return { spaced, words, parts };
 }
 
+function wordStem(token: WordToken): string {
+  return token.text.replace(/[\p{Terminal_Punctuation}\u2026]+$/u, '').toLowerCase();
+}
+
+function sameWord(a: WordToken, b: WordToken): boolean {
+  const left = wordStem(a);
+  return left !== '' && left === wordStem(b);
+}
+
 /**
  * Keep whitespace-delimited words (including their punctuation) for prose.
  * Where spaces don't mark word boundaries, align the full sequence of native
@@ -21,6 +30,17 @@ export function alignWords(original: string, corrected: string, locale?: string)
   const a = segmented ? source.parts : source.spaced;
   const b = segmented ? target.parts : target.spaced;
   const edits: Edit[] = [];
+  const replace = (aStart: number, aEnd: number, bStart: number, bEnd: number): void => {
+    const start = a[aStart]!.start;
+    const end = a[aEnd - 1]!.end;
+    edits.push({
+      kind: 'replace',
+      start,
+      end,
+      original: original.slice(start, end),
+      suggestion: corrected.slice(b[bStart]!.start, b[bEnd - 1]!.end),
+    });
+  };
 
   // Most corrections change only one word. Allocate the LCS table only for
   // the middle that differs and walk it directly, without an operation per word.
@@ -50,8 +70,8 @@ export function alignWords(original: string, corrected: string, locale?: string)
       j++;
       continue;
     }
-    const firstA = i;
-    const firstB = j;
+    let firstA = i;
+    let firstB = j;
     while (i < n || j < m) {
       if (i < n && j < m && a[i]!.text === b[j]!.text) break;
       const k = (i - prefix) * width + j - prefix;
@@ -59,8 +79,35 @@ export function alignWords(original: string, corrected: string, locale?: string)
       else j++;
     }
 
-    let suggestion = j > firstB ? corrected.slice(b[firstB]!.start, b[j - 1]!.end) : '';
-    if (firstA === i && a.length) {
+    if (i > firstA && j > firstB) {
+      // Keep cosmetic changes at the edges independent so a verb replacement
+      // doesn't consume the sentence's spacing or surrounding rich text.
+      if (!segmented && i - firstA > 1 && j - firstB > 1 && sameWord(a[firstA]!, b[firstB]!)) {
+        replace(firstA, firstA + 1, firstB, firstB + 1);
+        firstA++;
+        firstB++;
+      }
+      if (!segmented && i - firstA > 1 && j - firstB > 1 && sameWord(a[i - 1]!, b[j - 1]!)) {
+        replace(firstA, i - 1, firstB, j - 1);
+        replace(i - 1, i, j - 1, j);
+      } else {
+        replace(firstA, i, firstB, j);
+      }
+      continue;
+    }
+
+    if (firstA === i) {
+      let suggestion = corrected.slice(b[firstB]!.start, b[j - 1]!.end);
+      if (!a.length) {
+        edits.push({
+          kind: original ? 'replace' : 'insert',
+          start: 0,
+          end: original.length,
+          original,
+          suggestion,
+        });
+        continue;
+      }
       const next = a[i];
       const start = next?.start ?? a[i - 1]!.end;
       if (!segmented) suggestion = next ? `${suggestion} ` : ` ${suggestion}`;
@@ -68,27 +115,25 @@ export function alignWords(original: string, corrected: string, locale?: string)
       continue;
     }
 
-    let start = a[firstA]?.start ?? 0;
-    let end = a[i - 1]?.end ?? original.length;
-    if (!suggestion && !segmented) {
+    let start = a[firstA]!.start;
+    let end = a[i - 1]!.end;
+    if (!segmented) {
       // Absorb one adjacent separator when deleting words.
       if (i < a.length) end = a[i]!.start;
       else if (firstA > 0) start = a[firstA - 1]!.end;
     }
-    const removed = original.slice(start, end);
-    if (removed === suggestion) continue;
     edits.push({
-      kind: !suggestion ? 'delete' : start === end ? 'insert' : 'replace',
+      kind: 'delete',
       start,
       end,
-      original: removed,
-      suggestion,
+      original: original.slice(start, end),
+      suggestion: '',
     });
   }
   return { edits, sourceWords: source.words, targetWords: target.words };
 }
 
-/** Minimal word edits with non-overlapping UTF-16 offsets into the original text. */
+/** Word edits with non-overlapping UTF-16 offsets into the original text. */
 export function diffWords(original: string, corrected: string, locale?: string): Edit[] {
   if (original === corrected) return [];
   return alignWords(original, corrected, locale).edits;

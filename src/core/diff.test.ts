@@ -87,6 +87,25 @@ describe('diffWords', () => {
     expect(apply('hello world', edits)).toBe('Hello world.');
   });
 
+  it('preserves spaces and gives adjacent casing, verb and punctuation fixes separate ranges', () => {
+    const source = 'she  go\thome';
+    const edits = diffWords(source, 'She goes home.', 'en');
+    expect(edits).toEqual([
+      { kind: 'replace', start: 0, end: 3, original: 'she', suggestion: 'She' },
+      { kind: 'replace', start: 5, end: 7, original: 'go', suggestion: 'goes' },
+      { kind: 'replace', start: 8, end: 12, original: 'home', suggestion: 'home.' },
+    ]);
+    expect(apply(source, edits)).toBe('She  goes\thome.');
+  });
+
+  it('keeps multiword grammar repairs together between cosmetic changes', () => {
+    const edits = diffWords('she dont has friends', "She doesn't have friends.", 'en');
+    expect(edits.map(({ original, suggestion }) => [original, suggestion])).toEqual([
+      ['she', 'She'],
+      ['dont has', "doesn't have"],
+      ['friends', 'friends.'],
+    ]);
+  });
   it('inserts Japanese text without synthesizing spaces', () => {
     const original = '私は学生です。';
     const corrected = '私は良い学生です。';

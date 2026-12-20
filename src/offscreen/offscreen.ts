@@ -141,11 +141,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     }
     case 'check': {
-      const { requestId, text, startOffset } = message;
+      const { requestId, text, startOffset, earlyResult } = message;
       void (async () => {
         try {
           const batch = await checks.run(requestId, (signal) =>
-            getCorrector().correct(text, startOffset, signal),
+            getCorrector().correct(text, startOffset, { signal, earlyResult }),
           );
           const result: CheckResult = { requestId, sourceText: text, ...batch };
           sendResponse(result);
