@@ -1,5 +1,5 @@
 import type { Correction } from '../../core/types';
-import type { CorrectionRect, FieldAdapter, FieldHandlers, FieldKind } from './types';
+import type { CorrectionRect, FieldAdapter, FieldHandlers } from './types';
 import {
   buildDomText,
   resolveRange,
@@ -7,31 +7,27 @@ import {
   domOffsetForPoint,
   type DomText,
 } from './dom-text';
-import { HighlightSet, Overlay, supportsHighlightApi } from '../highlighter';
-import { rafThrottle, type RafThrottle } from '../schedule';
+import { HighlightSet, Overlay, supportsHighlightApi, visibleUnderlineRect } from '../highlighter';
+import { observeField } from '../schedule';
 import { isElementVisible } from './visibility';
 
 /** Adapter for `contenteditable` elements (Gmail, chat boxes, rich editors, …). */
 export class ContentEditableAdapter implements FieldAdapter {
-  readonly kind: FieldKind = 'contenteditable';
+  readonly kind = 'contenteditable';
 
   private dom: DomText;
-  private corrections: Correction[] = [];
+  private ranges: { correction: Correction; range: Range }[] = [];
   private rects: CorrectionRect[] = [];
-  private handlers: FieldHandlers | null = null;
-  private readonly useApi: boolean;
   private readonly highlights = new HighlightSet();
   private readonly overlay: Overlay | null;
-  private resizeObserver: ResizeObserver | null = null;
-  private readonly reposition: RafThrottle = rafThrottle(() => this.reflow());
-  private readonly disposers: Array<() => void> = [];
+  private stopObserving?: () => void;
 
   constructor(readonly element: HTMLElement) {
     this.dom = buildDomText(element);
     // Document highlight rules do not cross a shadow boundary. Use the
     // viewport overlay there so corrections remain visible.
-    this.useApi = supportsHighlightApi() && !(element.getRootNode() instanceof ShadowRoot);
-    this.overlay = this.useApi ? null : new Overlay();
+    const useApi = supportsHighlightApi() && !(element.getRootNode() instanceof ShadowRoot);
+    this.overlay = useApi ? null : new Overlay();
   }
 
   getText(): string {
@@ -40,17 +36,12 @@ export class ContentEditableAdapter implements FieldAdapter {
   }
 
   showCorrections(corrections: Correction[]): void {
-    this.corrections = corrections;
-    this.dom = buildDomText(this.element);
-    if (this.useApi) {
-      const ranges = corrections
-        .map((c) => this.displayRange(c.start, c.end))
-        .filter((r): r is Range => r !== null && !r.collapsed);
-      this.highlights.set(ranges);
+    this.ranges = [];
+    for (const correction of corrections) {
+      const range = this.displayRange(correction.start, correction.end);
+      if (range && !range.collapsed) this.ranges.push({ correction, range });
     }
-    // Refresh the hit-test cache (and, on the fallback path, the overlay). With
-    // the Highlight API the underlines track text automatically, but the cached
-    // rects still need refreshing for hover after scroll/resize.
+    if (!this.overlay) this.highlights.set(this.ranges.map(({ range }) => range));
     this.reflow();
   }
 
@@ -62,6 +53,7 @@ export class ContentEditableAdapter implements FieldAdapter {
    * to an adjacent character so missing-word suggestions are still visible. */
   private displayRange(start: number, end: number): Range | null {
     if (start !== end) return resolveRange(this.dom, start, end);
+    if (!resolveRange(this.dom, start, end)) return null;
     const len = this.dom.text.length;
     const forward = resolveRange(this.dom, start, Math.min(len, end + 1));
     if (forward && !forward.collapsed) return forward;
@@ -70,7 +62,7 @@ export class ContentEditableAdapter implements FieldAdapter {
   }
 
   clear(): void {
-    this.corrections = [];
+    this.ranges = [];
     this.rects = [];
     this.highlights.clear();
     this.overlay?.clear();
@@ -138,53 +130,18 @@ export class ContentEditableAdapter implements FieldAdapter {
   }
 
   attach(handlers: FieldHandlers): void {
-    this.handlers = handlers;
-    const onInput = (): void => handlers.onInput();
-    const onBlur = (): void => handlers.onBlur();
-    const onReflow = (): void => {
-      this.reposition.schedule();
-      handlers.onReflow();
-    };
-    this.element.addEventListener('input', onInput);
-    this.element.addEventListener('blur', onBlur);
-    // Passive listeners never block scrolling; work is deferred to one rAF.
-    window.addEventListener('scroll', onReflow, { capture: true, passive: true });
-    window.addEventListener('resize', onReflow, { passive: true });
-    // The visual viewport moves independently of the layout viewport on pinch-
-    // zoom and when the mobile keyboard opens; track it so overlays stay aligned.
-    const vv = window.visualViewport;
-    vv?.addEventListener('scroll', onReflow, { passive: true });
-    vv?.addEventListener('resize', onReflow, { passive: true });
-    // Editors that grow/shrink (auto-resize composers, resizable panes) fire no
-    // scroll/resize event; a ResizeObserver keeps the cache and overlay honest
-    // (and covers size-changing animations without a noisy global transitionend
-    // listener that would fire for every unrelated transition on the page).
-    if (typeof ResizeObserver === 'function') {
-      this.resizeObserver = new ResizeObserver(() => {
-        this.reposition.schedule();
-        handlers.onReflow();
-      });
-      this.resizeObserver.observe(this.element);
-    }
-    this.disposers.push(
-      () => this.element.removeEventListener('input', onInput),
-      () => this.element.removeEventListener('blur', onBlur),
-      () => window.removeEventListener('scroll', onReflow, true),
-      () => window.removeEventListener('resize', onReflow),
-      () => vv?.removeEventListener('scroll', onReflow),
-      () => vv?.removeEventListener('resize', onReflow),
+    this.stopObserving = observeField(
+      this.element,
+      handlers,
+      () => this.ranges.length > 0,
+      () => this.reflow(),
     );
   }
 
   destroy(): void {
-    this.reposition.cancel();
-    this.resizeObserver?.disconnect();
-    this.resizeObserver = null;
+    this.stopObserving?.();
     this.clear();
     this.overlay?.destroy();
-    for (const dispose of this.disposers) dispose();
-    this.disposers.length = 0;
-    this.handlers = null;
   }
 
   /** Rebuilds the hit-test rect cache and repaints the overlay (fallback path). */
@@ -195,9 +152,13 @@ export class ContentEditableAdapter implements FieldAdapter {
       return;
     }
     const rects: CorrectionRect[] = [];
-    for (const correction of this.corrections) {
-      const rect = this.rectFor(correction.start, correction.end);
-      if (rect) rects.push({ correction, rect });
+    const bounds = this.element.getBoundingClientRect();
+    for (const { correction, range } of this.ranges) {
+      for (const line of range.getClientRects()) {
+        if (line.width === 0) continue;
+        const rect = visibleUnderlineRect(line, bounds);
+        if (rect) rects.push({ correction, rect });
+      }
     }
     this.rects = rects;
     if (this.overlay) this.overlay.setRects(rects.map((entry) => entry.rect));

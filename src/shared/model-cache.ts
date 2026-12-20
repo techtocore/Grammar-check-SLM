@@ -37,8 +37,7 @@ function cacheInfoFromUrls(
   devicePreference: DevicePreference,
 ): ModelCacheInfo {
   const needle = `/${modelId}/`;
-  const weightUrls = urls.filter((url) => url.includes(needle) && url.includes('.onnx'));
-  const hasWeights = weightUrls.length > 0;
+  const hasWeights = urls.some((url) => url.includes(needle) && url.includes('.onnx'));
   const deleting = urls.includes(deletingMarkerUrl(modelId));
   const partial = deleting || urls.includes(incompleteMarkerUrl(modelId));
   const webgpuComplete = urls.includes(completeMarkerUrl(modelId, 'webgpu'));
@@ -120,15 +119,8 @@ export async function isModelCached(
   devicePreference: DevicePreference = 'auto',
 ): Promise<boolean> {
   if (!modelId.trim()) return false;
-  const store = cacheStorage();
-  if (!store) return false;
-  try {
-    const cache = await store.open(CACHE_NAME);
-    const urls = (await cache.keys()).map((request) => request.url);
-    return cacheInfoFromUrls(urls, modelId, devicePreference).cached;
-  } catch {
-    return false;
-  }
+  const info = await listModelCacheInfo([modelId], devicePreference);
+  return info[modelId]!.cached;
 }
 
 /** Returns cache readiness and partial-download state in a single cache scan. */
@@ -136,20 +128,11 @@ export async function listModelCacheInfo(
   modelIds: string[],
   devicePreference: DevicePreference = 'auto',
 ): Promise<Record<string, ModelCacheInfo>> {
-  const result: Record<string, ModelCacheInfo> = {};
-  for (const id of modelIds) result[id] = { cached: false, partial: false };
-  const store = cacheStorage();
-  if (!store) return result;
-  try {
-    const cache = await store.open(CACHE_NAME);
-    const urls = (await cache.keys()).map((req) => req.url);
-    for (const id of modelIds) {
-      result[id] = cacheInfoFromUrls(urls, id, devicePreference);
-    }
-  } catch {
-    /* ignore */
-  }
-  return result;
+  const cache = await openModelCache();
+  const urls = (await cache.keys()).map((req) => req.url);
+  return Object.fromEntries(
+    modelIds.map((id) => [id, cacheInfoFromUrls(urls, id, devicePreference)]),
+  );
 }
 
 /** Returns a map of modelId → cached for callers that do not need partial state. */
@@ -164,9 +147,7 @@ export async function listCachedModels(
 /** Deletes all cached files for a model. Returns the number of entries removed. */
 export async function deleteModelCache(modelId: string): Promise<number> {
   if (!modelId.trim()) return 0;
-  const store = cacheStorage();
-  if (!store) return 0;
-  const cache = await store.open(CACHE_NAME);
+  const cache = await openModelCache();
   const deletingMarker = deletingMarkerUrl(modelId);
   await cache.put(deletingMarker, new Response('deleting'));
   const keys = await cache.keys();

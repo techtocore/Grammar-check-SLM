@@ -289,32 +289,33 @@ interface RawProgress {
 /** Aggregates per-file download progress into a single, monotonic 0–99% value. */
 class ProgressAggregator {
   private readonly files = new Map<string, { loaded: number; total: number }>();
-  private max = 0;
+  private max = -1;
+  private loaded = 0;
+  private total = 0;
 
-  constructor(private readonly expectedBytes: number) {}
+  constructor(
+    private readonly expectedBytes: number,
+    private readonly report: (progress: number) => void,
+  ) {}
 
-  update(raw: RawProgress): number {
+  update(raw: RawProgress): void {
+    if (raw.status !== 'progress' && raw.status !== 'done') return;
     const file = raw.file ?? '';
     if (file) {
       const prev = this.files.get(file) ?? { loaded: 0, total: 0 };
-      const loaded = typeof raw.loaded === 'number' ? raw.loaded : prev.loaded;
-      const total = typeof raw.total === 'number' && raw.total > 0 ? raw.total : prev.total;
-      if (raw.status === 'done') {
-        const size = Math.max(total, loaded, prev.loaded, prev.total);
-        this.files.set(file, { loaded: size, total: size });
-      } else {
-        this.files.set(file, { loaded, total });
-      }
+      const bytes = typeof raw.loaded === 'number' && Number.isFinite(raw.loaded) ? raw.loaded : 0;
+      const size = typeof raw.total === 'number' && Number.isFinite(raw.total) ? raw.total : 0;
+      const total = Math.max(size, bytes, prev.total);
+      const loaded = raw.status === 'done' ? total : Math.max(bytes, prev.loaded);
+      this.loaded += loaded - prev.loaded;
+      this.total += total - prev.total;
+      this.files.set(file, { loaded, total });
     }
-    let sumLoaded = 0;
-    let sumTotal = 0;
-    for (const entry of this.files.values()) {
-      sumLoaded += entry.loaded;
-      sumTotal += Math.max(entry.total, entry.loaded);
-    }
-    const denom = Math.max(sumTotal, this.expectedBytes, 1);
-    this.max = Math.max(this.max, Math.min(99, Math.round((sumLoaded / denom) * 100)));
-    return this.max;
+    const denom = Math.max(this.total, this.expectedBytes, 1);
+    const percent = Math.min(99, Math.round((this.loaded / denom) * 100));
+    if (percent <= this.max) return;
+    this.max = percent;
+    this.report(percent);
   }
 }
 
@@ -340,6 +341,7 @@ async function buildPipeline(
   onRaw: (raw: RawProgress) => void,
   policy: LoadPolicy = {},
 ): Promise<TextGenerator> {
+  policy.signal?.throwIfAborted();
   if (device === 'webgpu' && onnxWebGPU) {
     onnxWebGPU.powerPreference = undefined;
     if (webGPUAdapter) onnxWebGPU.adapter = webGPUAdapter;
@@ -354,12 +356,18 @@ async function buildPipeline(
     env.fetch = (input, init) => previousFetch(input, { ...init, signal });
   }
   try {
-    return await createPipeline(preset.task, preset.modelId, {
+    const generator = await createPipeline(preset.task, preset.modelId, {
       device,
       dtype,
       progress_callback,
       local_files_only: policy.cacheOnly === true,
     });
+    // Some initialization steps don't use fetch and can finish after cancellation.
+    if (policy.signal?.aborted) {
+      await generator.dispose?.();
+      policy.signal.throwIfAborted();
+    }
+    return generator;
   } finally {
     env.allowLocalModels = previousAllowLocalModels;
     env.fetch = previousFetch;
@@ -389,22 +397,21 @@ export class TransformersBackend implements Backend {
     let lastError: unknown = new Error('No backend available');
 
     for (const device of devices) {
+      policy.signal?.throwIfAborted();
       if (!policy.cacheOnly && !completed.has(device)) {
         await markModelDownloadStarted(preset.modelId, device);
       }
       const dtypes = dtypeCandidates(preset, device);
+      const aggregator = new ProgressAggregator(expectedBytes, (progress) =>
+        onProgress(progress, preset.modelId, device),
+      );
       for (const [index, dtype] of dtypes.entries()) {
-        const aggregator = new ProgressAggregator(expectedBytes);
         try {
           const generator = await buildPipeline(
             preset,
             device,
             dtype,
-            (raw) => {
-              if (raw.status === 'progress' || raw.status === 'done') {
-                onProgress(aggregator.update(raw), preset.modelId, device);
-              }
-            },
+            (raw) => aggregator.update(raw),
             policy,
           );
           this.generator = generator;
@@ -412,6 +419,8 @@ export class TransformersBackend implements Backend {
           if (!policy.cacheOnly) await recordCompletedModel(preset, device);
           return { label: preset.label, modelId: preset.modelId, device };
         } catch (error) {
+          policy.signal?.throwIfAborted();
+          if (error instanceof DOMException && error.name === 'AbortError') throw error;
           lastError = error;
           log.warn(`Load failed on ${device}/${dtypeLabel(dtype)}.`, error);
           if (isMemoryError(error) && !hasSmallerCandidate(dtypes, index)) break;
@@ -452,13 +461,7 @@ export class TransformersBackend implements Backend {
     const gen = this.generator;
     this.generator = null;
     this.preset = null;
-    if (gen?.dispose) {
-      try {
-        await gen.dispose();
-      } catch {
-        /* ignore */
-      }
-    }
+    await gen?.dispose?.();
   }
 }
 
@@ -476,37 +479,32 @@ export async function downloadTransformersModel(
   if (preset.requiresWebGPU && (devicePreference === 'wasm' || !hasWebGPU)) {
     throw new Error(`${preset.label} requires WebGPU.`);
   }
-  const completedByModel = await listCompletedModelDevices([preset.modelId]).catch(() => ({
-    [preset.modelId]: [],
-  }));
-  const devices = orderedDeviceCandidates(
-    devicePreference,
-    hasWebGPU,
-    preset,
-    new Set(completedByModel[preset.modelId] ?? []),
-  );
-  await markModelDownloadStarted(preset.modelId, devicePreference);
+  const completedByModel = await listCompletedModelDevices([preset.modelId]);
+  const completed = new Set(completedByModel[preset.modelId]);
+  const devices = orderedDeviceCandidates(devicePreference, hasWebGPU, preset, completed);
   const expectedBytes = preset.approxDownloadMB * 1024 * 1024;
   let lastError: unknown = new Error('No backend available');
   for (const device of devices) {
+    signal?.throwIfAborted();
+    if (!completed.has(device)) await markModelDownloadStarted(preset.modelId, device);
     const dtypes = dtypeCandidates(preset, device);
+    const aggregator = new ProgressAggregator(expectedBytes, onProgress);
     for (const [index, dtype] of dtypes.entries()) {
-      const aggregator = new ProgressAggregator(expectedBytes);
       try {
         const generator = await buildPipeline(
           preset,
           device,
           dtype,
-          (raw) => {
-            if (raw.status === 'progress' || raw.status === 'done')
-              onProgress(aggregator.update(raw));
-          },
+          (raw) => aggregator.update(raw),
           { cacheOnly: false, signal },
         );
         await generator.dispose?.();
+        signal?.throwIfAborted();
         await recordCompletedModel(preset, device);
         return;
       } catch (error) {
+        signal?.throwIfAborted();
+        if (error instanceof DOMException && error.name === 'AbortError') throw error;
         lastError = error;
         log.warn(`Download failed on ${device}/${dtypeLabel(dtype)}.`, error);
         if (isMemoryError(error) && !hasSmallerCandidate(dtypes, index)) break;
@@ -546,14 +544,14 @@ export class PromptApiBackend implements Backend {
     if (availability === 'unavailable') {
       throw new Error('Chrome built-in AI is unavailable on this device.');
     }
-    // The offscreen document has no user gesture, so a not-yet-downloaded model
-    // can't be fetched here. In `auto` mode, defer to Transformers.js until the
-    // user sets it up from the Options page (a real user-gesture context).
-    const params = await lm.params().catch(() => null);
+    if (availability !== 'available') {
+      throw new Error('Finish Chrome built-in AI setup in Settings before checking text.');
+    }
+    const params = await lm.params?.().catch(() => null);
     const tuning = params ? { topK: 1, temperature: params.defaultTemperature } : {};
     this.createOptions = { initialPrompts: buildInitialPrompts(), ...languageOptions, ...tuning };
 
-    onProgress(availability === 'available' ? 100 : 1, 'Chrome built-in AI', 'built-in');
+    onProgress(100, 'Chrome built-in AI', 'built-in');
     this.session = await lm.create({
       ...this.createOptions,
       ...(policy.signal ? { signal: policy.signal } : {}),

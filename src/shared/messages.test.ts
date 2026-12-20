@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   isAuthorizedBackgroundMessage,
   isBackgroundMessage,
@@ -7,6 +7,8 @@ import {
   isDownloadProgress,
   isOffscreenMessage,
   isOffscreenSender,
+  isStatusBroadcast,
+  newRequestId,
   type BackgroundMessage,
 } from './messages';
 
@@ -21,6 +23,34 @@ function sender(url?: string, tab = false): chrome.runtime.MessageSender {
 }
 
 describe('runtime message validation', () => {
+  it('produces usable request IDs on pages without crypto.randomUUID', () => {
+    const getRandomValues = crypto.getRandomValues.bind(crypto);
+    vi.stubGlobal('crypto', { getRandomValues });
+    try {
+      const first = newRequestId();
+      expect(first).not.toBe('');
+      expect(newRequestId()).not.toBe(first);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('validates the complete runner config and UI status before routing', () => {
+    const message = { type: 'config', target: 'offscreen' };
+    const config = { backend: 'auto', device: 'auto', model: 'auto', language: 'en' };
+    expect(isOffscreenMessage({ ...message, config })).toBe(true);
+    expect(isOffscreenMessage({ ...message, config: {} })).toBe(false);
+    expect(isOffscreenMessage({ ...message, config: { ...config, device: 'other' } })).toBe(false);
+    const broadcast = { type: 'status:changed', target: 'ui' };
+    const status = { state: 'ready', device: 'webgpu', modelId: 'local', progress: 100 };
+    expect(isStatusBroadcast({ ...broadcast, status })).toBe(true);
+    expect(isStatusBroadcast(broadcast)).toBe(false);
+    expect(isStatusBroadcast({ ...broadcast, status: { ...status, progress: Infinity } })).toBe(
+      false,
+    );
+    expect(isStatusBroadcast({ ...broadcast, status: { ...status, state: 'broken' } })).toBe(false);
+  });
+
   it('rejects target-only and malformed messages', () => {
     expect(isBackgroundMessage({ target: 'background' })).toBe(false);
     expect(

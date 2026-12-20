@@ -92,6 +92,65 @@ describe('downloadTransformersModel', () => {
     warn.mockRestore();
   });
 
+  it('reports integer progress only when it advances, combining files and ignoring invalid samples', async () => {
+    const preset = getPreset('qwen3-0.6b')!;
+    const half = (preset.approxDownloadMB * 1024 * 1024) / 2;
+    mocks.pipeline.mockImplementation(
+      (_task, _id, options: { progress_callback: (raw: object) => void }) => {
+        const send = options.progress_callback;
+        send({ status: 'progress', file: 'first', loaded: half / 2, total: half });
+        send({ status: 'progress', file: 'first', loaded: half / 2 + 1, total: half });
+        send({ status: 'progress', file: 'first', loaded: NaN });
+        send({ status: 'done', file: 'first' });
+        send({ status: 'progress', file: 'second', loaded: half / 2, total: half });
+        send({ status: 'done', file: 'second' });
+        return Promise.resolve({});
+      },
+    );
+    const progress = vi.fn();
+    await downloadTransformersModel(preset, progress, 'wasm');
+    expect(progress.mock.calls).toEqual([[25], [50], [75], [99]]);
+    expect(mocks.markModelDownloadStarted).toHaveBeenCalledWith(preset.modelId, 'wasm');
+  });
+
+  it('does not retry other dtypes or invalidate a completed device when cancelled', async () => {
+    const preset = getPreset('qwen3-0.6b')!;
+    mocks.listCompletedModelDevices.mockResolvedValue({ [preset.modelId]: ['wasm'] });
+    const controller = new AbortController();
+    const dispose = vi.fn(() => Promise.resolve());
+    mocks.pipeline.mockImplementation(() => {
+      controller.abort();
+      return Promise.resolve({ dispose });
+    });
+    await expect(
+      downloadTransformersModel(preset, vi.fn(), 'auto', controller.signal),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(mocks.pipeline).toHaveBeenCalledOnce();
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(mocks.markModelDownloadStarted).not.toHaveBeenCalled();
+    expect(mocks.markModelDownloadComplete).not.toHaveBeenCalled();
+  });
+
+  it('uses Chrome AI even when optional sampling parameters are unavailable', async () => {
+    const create = vi.fn(() => Promise.resolve({ destroy: vi.fn() }));
+    vi.stubGlobal('LanguageModel', { availability: () => Promise.resolve('available'), create });
+    const backend = new PromptApiBackend();
+    await backend.load({ backend: 'auto', model: 'auto', device: 'auto', language: 'en' }, vi.fn());
+    expect(create).toHaveBeenCalledOnce();
+    await backend.dispose();
+  });
+
+  it('directs Chrome-only checks to user-initiated setup when a download is needed', async () => {
+    const create = vi.fn();
+    vi.stubGlobal('LanguageModel', { availability: () => Promise.resolve('downloadable'), create });
+    await expect(
+      new PromptApiBackend().load(
+        { backend: 'prompt', model: 'auto', device: 'auto', language: 'en' },
+        vi.fn(),
+      ),
+    ).rejects.toThrow('setup in Settings');
+    expect(create).not.toHaveBeenCalled();
+  });
   it('keeps an existing model cache usable until its optimized replacement is downloaded', async () => {
     mocks.listCompletedModelDevices.mockResolvedValue({
       'onnx-community/Qwen3.5-0.8B-ONNX-OPT': [],

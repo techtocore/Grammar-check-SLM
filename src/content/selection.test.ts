@@ -123,6 +123,33 @@ describe('selection correction', () => {
     expect(field.value).toBe('I already fixed this.');
   });
 
+  it('preserves surrounding spacing when the browser reports a trimmed selection', () => {
+    const field = document.createElement('textarea');
+    field.value = 'Before   I has a cat. \nAfter';
+    document.body.append(field);
+    field.focus();
+    field.setSelectionRange(6, field.value.indexOf('After'));
+    const base = { target: 'content', requestId: 'trimmed', original: 'I has a cat.' } as const;
+    send({ ...base, type: 'gc-correcting' });
+    send({ ...base, type: 'gc-correct-result', corrected: 'I have a cat.' });
+    expect(field.value).toBe('Before   I have a cat. \nAfter');
+  });
+
+  it('does not read a selected input again after it becomes a password', () => {
+    const field = document.createElement('input');
+    field.value = 'I has a cat.';
+    document.body.append(field);
+    field.focus();
+    field.select();
+    const base = { target: 'content', requestId: 'sensitive', original: field.value } as const;
+    send({ ...base, type: 'gc-correcting' });
+    field.type = 'password';
+    const read = vi.spyOn(field, 'value', 'get');
+    send({ ...base, type: 'gc-correct-result', corrected: 'I have a cat.' });
+    expect(read).not.toHaveBeenCalled();
+    read.mockRestore();
+  });
+
   it.each(['readonly', 'disabled', 'password', 'cancelled', 'edited'])(
     'does not replace selected text when the field becomes %s',
     (state) => {

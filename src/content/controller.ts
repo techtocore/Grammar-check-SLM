@@ -1,6 +1,6 @@
 import type { Correction } from '../core/types';
 import type { CorrectionRect, FieldAdapter } from './fields/types';
-import type { Settings } from '../shared/settings';
+import { runnerSettingsKey, type Settings } from '../shared/settings';
 import { newRequestId, sendToBackground, type CheckResult } from '../shared/messages';
 import { createLogger } from '../shared/logger';
 import { extensionContextValid, invalidateContext, isContextInvalidationError } from './lifecycle';
@@ -8,6 +8,7 @@ import type { Tooltip } from './tooltip';
 import { fieldKindFor } from './fields/eligibility';
 import { countWords } from '../core/tokenize';
 import { requestCachedWarmup } from './warmup';
+import { rafThrottle } from './schedule';
 
 const log = createLogger('content');
 
@@ -23,18 +24,18 @@ export class FieldController {
   private corrections: Correction[] = [];
   private readonly ignored = new Set<string>();
   private debounceTimer: number | null = null;
-  private recheckTimer: number | null = null;
+  private checkedText: string | null = null;
+  private composing = false;
   private requestSeq = 0;
   private hovered: Correction | null = null;
   private lastPointer: { x: number; y: number } | null = null;
-  private pointerRaf = 0;
+  private readonly pointerFrame = rafThrottle(() => this.processPointer());
   private destroyed = false;
 
   constructor(
     private readonly adapter: FieldAdapter,
     private settings: Settings,
     private readonly tooltip: Tooltip,
-    private readonly origin: string | null = null,
   ) {
     this.adapter.attach({
       onInput: () => this.onEdited(),
@@ -45,30 +46,44 @@ export class FieldController {
     this.adapter.element.addEventListener('mouseleave', this.onPointerLeave, { passive: true });
     // Touch/pen devices have no hover, so a tap reveals the suggestion instead.
     this.adapter.element.addEventListener('pointerup', this.onPointerTap, { passive: true });
+    this.adapter.element.addEventListener('compositionstart', this.onCompositionStart);
+    this.adapter.element.addEventListener('compositionend', this.onCompositionEnd);
+    this.adapter.element.addEventListener('keydown', this.onShortcut);
     // Check any pre-existing content shortly after attach.
     this.scheduleCheck(400);
   }
 
-  /** Called on every edit: drop now-stale highlights/tooltip, then debounce a check. */
+  private readonly onCompositionStart = (): void => {
+    this.composing = true;
+    this.onEdited();
+  };
+
+  private readonly onCompositionEnd = (): void => {
+    this.composing = false;
+    this.onEdited();
+  };
+
   private onEdited(): void {
     this.requestSeq++; // invalidate any in-flight response
-    requestCachedWarmup();
+    this.cancelCheck();
     this.tooltip.hide();
     if (this.corrections.length > 0) this.setCorrections([]);
+    if (this.composing || !this.eligible()) return;
+    requestCachedWarmup();
     this.scheduleCheck();
   }
 
   updateSettings(settings: Settings): void {
+    const previous = this.settings;
     this.settings = settings;
+    if (
+      runnerSettingsKey(previous) === runnerSettingsKey(settings) &&
+      previous.minWords === settings.minWords &&
+      previous.debounceMs === settings.debounceMs
+    )
+      return;
     this.requestSeq++;
-    if (this.debounceTimer !== null) {
-      clearTimeout(this.debounceTimer);
-      this.debounceTimer = null;
-    }
-    if (this.recheckTimer !== null) {
-      clearTimeout(this.recheckTimer);
-      this.recheckTimer = null;
-    }
+    this.cancelCheck();
     this.tooltip.hide();
     if (this.corrections.length > 0) this.setCorrections([]);
   }
@@ -76,29 +91,42 @@ export class FieldController {
   destroy(): void {
     this.destroyed = true;
     this.tooltip.hide();
-    if (this.debounceTimer !== null) clearTimeout(this.debounceTimer);
-    if (this.recheckTimer !== null) clearTimeout(this.recheckTimer);
-    if (this.pointerRaf !== 0) cancelAnimationFrame(this.pointerRaf);
+    this.cancelCheck();
+    this.pointerFrame.cancel();
     this.adapter.element.removeEventListener('mousemove', this.onPointerMove);
     this.adapter.element.removeEventListener('mouseleave', this.onPointerLeave);
     this.adapter.element.removeEventListener('pointerup', this.onPointerTap);
+    this.adapter.element.removeEventListener('compositionstart', this.onCompositionStart);
+    this.adapter.element.removeEventListener('compositionend', this.onCompositionEnd);
+    this.adapter.element.removeEventListener('keydown', this.onShortcut);
     this.adapter.destroy();
   }
 
-  private scheduleCheck(delay = this.settings.debounceMs): void {
+  private eligible(): boolean {
+    return (
+      !this.destroyed &&
+      this.adapter.element.isConnected &&
+      fieldKindFor(this.adapter.element, this.settings) === this.adapter.kind
+    );
+  }
+
+  private cancelCheck(): void {
     if (this.debounceTimer !== null) clearTimeout(this.debounceTimer);
-    this.debounceTimer = window.setTimeout(() => void this.check(), delay);
+    this.debounceTimer = null;
+  }
+
+  private scheduleCheck(delay = this.settings.debounceMs): void {
+    this.cancelCheck();
+    this.debounceTimer = window.setTimeout(() => {
+      this.debounceTimer = null;
+      void this.check();
+    }, delay);
   }
 
   private async check(): Promise<void> {
-    if (this.destroyed) return;
-    // Revalidate before reading the value. Attribute changes inside a shadow
-    // root are invisible to the document observer, and a text field may have
-    // become password/readonly since it was attached.
-    if (
-      !this.adapter.element.isConnected ||
-      fieldKindFor(this.adapter.element, this.settings) !== this.adapter.kind
-    ) {
+    if (this.destroyed || this.composing) return;
+    // Revalidate before any read, including before mutation observers run.
+    if (!this.eligible()) {
       this.setCorrections([]);
       return;
     }
@@ -110,7 +138,7 @@ export class FieldController {
       return;
     }
     const text = this.adapter.getText();
-    if (countWords(text, this.settings.language) < this.settings.minWords) {
+    if (countWords(text, this.settings.language, this.settings.minWords) < this.settings.minWords) {
       this.setCorrections([]);
       return;
     }
@@ -141,16 +169,17 @@ export class FieldController {
       }
 
       if (this.destroyed || seq !== this.requestSeq) return;
-      if (
-        !this.adapter.element.isConnected ||
-        fieldKindFor(this.adapter.element, this.settings) !== this.adapter.kind
-      ) {
+      if (!this.eligible()) {
         this.tooltip.hide();
         this.setCorrections([]);
         return;
       }
       // Discard if the field changed while we were waiting.
-      if (this.adapter.getText() !== result.sourceText) return;
+      if (result.sourceText !== text || this.adapter.getText() !== text) {
+        this.tooltip.hide();
+        this.setCorrections([]);
+        return;
+      }
 
       if (result.configurationChanged) {
         if (++configRestarts > 3) {
@@ -170,7 +199,7 @@ export class FieldController {
       }
       corrections.push(...result.corrections);
       const filtered = corrections.filter((correction) => !this.ignored.has(ignoreKey(correction)));
-      this.setCorrections(filtered);
+      this.setCorrections(filtered, text);
       if (result.complete) {
         log.debug(`Checked ${text.length} chars → ${filtered.length} suggestion(s).`);
         return;
@@ -183,8 +212,9 @@ export class FieldController {
     }
   }
 
-  private setCorrections(corrections: Correction[]): void {
+  private setCorrections(corrections: Correction[], text = this.checkedText): void {
     this.corrections = corrections;
+    this.checkedText = corrections.length ? text : null;
     if (corrections.length === 0) this.adapter.clear();
     else this.adapter.showCorrections(corrections);
   }
@@ -193,11 +223,7 @@ export class FieldController {
     // Record the position and coalesce hit-testing into one rAF, so moving the
     // mouse never reads layout more than once per frame regardless of event rate.
     this.lastPointer = { x: event.clientX, y: event.clientY };
-    if (this.pointerRaf !== 0) return;
-    this.pointerRaf = requestAnimationFrame(() => {
-      this.pointerRaf = 0;
-      this.processPointer();
-    });
+    this.pointerFrame.schedule();
   };
 
   private processPointer(): void {
@@ -211,10 +237,7 @@ export class FieldController {
       // after a momentary move off it (or off the card and back).
       this.tooltip.cancelHide();
       if (!this.tooltip.isShowing(hit.correction)) {
-        this.tooltip.show(hit.rect, hit.correction, {
-          onAccept: (c) => this.apply(c),
-          onIgnore: (c) => this.ignore(c),
-        });
+        this.showSuggestion(hit);
       }
     } else if (this.hovered) {
       this.hovered = null;
@@ -225,10 +248,7 @@ export class FieldController {
   private readonly onPointerLeave = (event: MouseEvent): void => {
     // Drop any queued hit-test so leaving the field can't re-show the tooltip
     // from a stale, inside-the-field pointer position.
-    if (this.pointerRaf !== 0) {
-      cancelAnimationFrame(this.pointerRaf);
-      this.pointerRaf = 0;
-    }
+    this.pointerFrame.cancel();
     this.lastPointer = null;
     if (!this.tooltip.contains(event.relatedTarget)) this.tooltip.scheduleHide();
   };
@@ -239,15 +259,41 @@ export class FieldController {
     const hit = this.hitTest(event.clientX, event.clientY);
     if (hit) {
       this.hovered = hit.correction;
-      this.tooltip.show(hit.rect, hit.correction, {
-        onAccept: (c) => this.apply(c),
-        onIgnore: (c) => this.ignore(c),
-      });
+      this.showSuggestion(hit);
     } else {
       this.hovered = null;
       this.tooltip.hide();
     }
   };
+
+  private readonly onShortcut = (event: KeyboardEvent): void => {
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      !event.altKey ||
+      !event.shiftKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.code !== 'KeyG'
+    )
+      return;
+    const first = this.adapter.correctionRects()[0];
+    if (!first || !this.eligible()) return;
+    event.preventDefault();
+    this.showSuggestion(first, this.adapter.element);
+  };
+
+  private showSuggestion(hit: CorrectionRect, returnFocus?: HTMLElement): void {
+    this.tooltip.show(
+      hit.rect,
+      hit.correction,
+      {
+        onAccept: (c) => this.apply(c),
+        onIgnore: (c) => this.ignore(c),
+      },
+      returnFocus,
+    );
+  }
 
   /**
    * Finds the correction under the pointer using the adapter's cached rects.
@@ -264,9 +310,12 @@ export class FieldController {
   }
 
   private apply(correction: Correction): void {
+    // A page can replace a value without firing input. An empty insertion
+    // span alone cannot tell us if the surrounding text still matches.
     if (
-      !this.adapter.element.isConnected ||
-      fieldKindFor(this.adapter.element, this.settings) !== this.adapter.kind
+      !this.eligible() ||
+      !this.corrections.includes(correction) ||
+      this.adapter.getText() !== this.checkedText
     ) {
       this.tooltip.hide();
       this.setCorrections([]);
@@ -279,10 +328,9 @@ export class FieldController {
       correction.suggestion,
     );
     if (!ok) return;
-    this.corrections = this.corrections.filter((c) => c !== correction);
-    this.adapter.clear();
-    if (this.recheckTimer !== null) clearTimeout(this.recheckTimer);
-    this.recheckTimer = window.setTimeout(() => void this.check(), 300);
+    this.requestSeq++;
+    this.setCorrections([]);
+    this.scheduleCheck(300);
   }
 
   private ignore(correction: Correction): void {

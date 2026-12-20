@@ -1,4 +1,5 @@
 import {
+  DEVICE_LABEL,
   isOffscreenSender,
   isStatusBroadcast,
   newRequestId,
@@ -18,7 +19,8 @@ import { AUTO_MODEL, MODEL_PRESETS } from '../shared/models';
 import { promptApiLanguageOptions } from '../shared/prompt-language';
 import type { PendingCorrection } from '../shared/pending';
 import type { EditorDraft } from '../shared/editor-draft';
-import { applyCorrections, type Correction } from '../core';
+import type { Correction } from '../core/types';
+import { applyCorrections } from '../core/corrections';
 import { buildEditorDiff } from './editor-diff';
 
 function el<T extends HTMLElement>(id: string): T {
@@ -35,11 +37,13 @@ let activeStatus: ModelStatus | null = null;
 // ---- Editor state ----
 let editorSeq = 0;
 let editorTimer: number | null = null;
+let copyTimer: number | null = null;
 let inFlight = false;
 let editorTouched = false;
+let temporarySelection = false;
+let composing = false;
 let lastCorrected = '';
 let lastCorrections: Correction[] | null = null;
-let lastResultConfigKey: string | null = null;
 let draftSaveSeq = 0;
 let lastDraftRevision = 0;
 let currentTextRevision: number | null = null;
@@ -48,13 +52,14 @@ const draftSourceId = crypto.randomUUID();
 
 const pageUrl = new URL(window.location.href);
 const expandedView = pageUrl.searchParams.get('view') === 'expanded';
+const shortcutKey = navigator.userAgent.includes('Mac') ? '⌘' : 'Ctrl';
 
 const STATUS_TEXT: Record<ModelStatus['state'], string> = {
   idle: 'Idle — loads on first use',
   loading: 'Loading model…',
   ready: 'Ready',
   error: 'Model failed to load',
-  disabled: 'Disabled',
+  disabled: 'Website checks paused',
 };
 
 // ============================ Status ============================
@@ -63,11 +68,10 @@ function compactStatus(status: ModelStatus | null): string {
   const state = status?.state ?? 'idle';
   if (state === 'loading' && status) return `Loading model… ${status.progress}%`;
   if (state === 'ready' && status) {
-    if (status.device === 'built-in') return 'Ready · Chrome AI';
-    return status.device === 'unknown' ? 'Ready' : `Ready · ${status.device.toUpperCase()}`;
+    return status.device === 'unknown' ? 'Ready' : `Ready · ${DEVICE_LABEL[status.device]}`;
   }
   if (state === 'error') return 'Model error — see Controls';
-  if (state === 'disabled') return 'Disabled';
+  if (state === 'disabled') return 'Website checks paused';
   return 'Private · on-device AI';
 }
 
@@ -104,11 +108,11 @@ function renderStatusCard(status: ModelStatus | null): void {
   if (status && (state === 'ready' || state === 'loading')) {
     const preset = MODEL_PRESETS.find((p) => p.modelId === status.modelId);
     const name = preset?.label ?? status.modelId;
-    const device =
-      status.device === 'unknown' || status.device === 'built-in'
-        ? ''
-        : ` · ${status.device.toUpperCase()}`;
-    meta.textContent = `${name}${device}`;
+    const device = DEVICE_LABEL[status.device];
+    meta.textContent =
+      !device || name.includes(device) || status.device === 'built-in'
+        ? name
+        : [name, device].filter(Boolean).join(' · ');
   } else {
     meta.textContent = '';
   }
@@ -145,8 +149,10 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function setHint(text: string): void {
-  el('editor-hint').textContent = text;
+function setHint(text: string, error = false): void {
+  const hint = el('editor-hint');
+  hint.textContent = text || `${shortcutKey}+Enter to check`;
+  hint.dataset.state = error ? 'error' : 'normal';
 }
 
 function setDraftStatus(text: string, state: 'normal' | 'error' = 'normal', detail = ''): void {
@@ -160,9 +166,10 @@ function setDraftStatus(text: string, state: 'normal' | 'error' = 'normal', deta
 
 function hideResult(): void {
   el('editor-result').hidden = true;
+  el('result-body').replaceChildren();
+  resetCopyFeedback();
   lastCorrected = '';
   lastCorrections = null;
-  lastResultConfigKey = null;
 }
 
 function nextDraftRevision(): number {
@@ -175,11 +182,13 @@ interface DraftSaveOutcome {
   revision: number;
 }
 
-function persistEditorState(): Promise<DraftSaveOutcome> {
+function persistEditorState(): void {
+  if (temporarySelection) return;
   const seq = ++draftSaveSeq;
   const revision = nextDraftRevision();
   const text = el<HTMLTextAreaElement>('editor-input').value;
   currentTextRevision = revision;
+  setDraftStatus('Saving…');
   const operation = (async (): Promise<DraftSaveOutcome> => {
     try {
       let response: { ok: boolean; applied?: boolean; revision?: number; error?: string };
@@ -192,19 +201,13 @@ function persistEditorState(): Promise<DraftSaveOutcome> {
           revision,
         });
       } else {
-        const draft: EditorDraft = {
-          text,
-          ...(lastCorrections === null || lastResultConfigKey === null
-            ? {}
-            : { corrections: lastCorrections, configKey: lastResultConfigKey }),
-        };
         response = await sendToBackground({
           type: 'editor:draft:save',
           target: 'background',
           sourceId: draftSourceId,
           sequence: seq,
           revision,
-          draft,
+          draft: { text },
         });
       }
       if (!response.ok) throw new Error(response.error ?? 'The draft could not be saved.');
@@ -231,7 +234,6 @@ function persistEditorState(): Promise<DraftSaveOutcome> {
     }
   })();
   currentDraftSave = operation;
-  return operation;
 }
 
 async function savedRevisionFor(text: string): Promise<number | undefined> {
@@ -270,11 +272,18 @@ async function persistEditorResult(
     });
     if (!response.ok)
       throw new Error(response.error ?? 'The correction result could not be saved.');
-    if (!response.applied && el<HTMLTextAreaElement>('editor-input').value === text) {
+    if (
+      !response.applied &&
+      currentTextRevision === baseRevision &&
+      el<HTMLTextAreaElement>('editor-input').value === text
+    ) {
       setDraftStatus('Changed elsewhere', 'error', 'A newer editor draft is already saved.');
     }
   } catch (error) {
-    if (el<HTMLTextAreaElement>('editor-input').value === text) {
+    if (
+      currentTextRevision === baseRevision &&
+      el<HTMLTextAreaElement>('editor-input').value === text
+    ) {
       setDraftStatus('Result not saved', 'error', errorMessage(error));
     }
   }
@@ -284,16 +293,45 @@ function updateEditorControls(): void {
   const input = el<HTMLTextAreaElement>('editor-input');
   const length = input.value.length;
   el('editor-count').textContent = `${length} character${length === 1 ? '' : 's'}`;
-  el<HTMLButtonElement>('editor-correct').disabled = inFlight || !input.value.trim();
-  el<HTMLButtonElement>('editor-clear').disabled = length === 0;
+  const check = el<HTMLButtonElement>('editor-correct');
+  check.disabled = inFlight || composing || !input.value.trim();
+  check.setAttribute('aria-busy', String(inFlight));
+  check.title = `Check now (${shortcutKey}+Enter)`;
+  const clear = el<HTMLButtonElement>('editor-clear');
+  clear.disabled = !temporarySelection && length === 0;
+  clear.textContent = temporarySelection ? 'Back to draft' : 'Clear';
+  el('editor-label').textContent = temporarySelection ? 'Selected text' : 'Text to check';
+  el('open-editor-page').hidden = expandedView || temporarySelection;
 }
 
 function updateEditorHint(): void {
   if (!inFlight) return;
   const state = activeStatus?.state;
   if (state === 'loading') setHint(`Loading model… ${activeStatus?.progress ?? 0}%`);
-  else if (state === 'error') setHint(activeStatus?.message ?? 'Model failed to load.');
+  else if (state === 'error') setHint(activeStatus?.message ?? 'Model failed to load.', true);
   else setHint('Checking…');
+}
+
+function renderResultBody(): void {
+  const body = el('result-body');
+  const showChanges = el<HTMLInputElement>('show-changes').checked;
+  if (!showChanges || !lastCorrections?.length) {
+    body.textContent = lastCorrected;
+    return;
+  }
+  const fragment = document.createDocumentFragment();
+  const source = el<HTMLTextAreaElement>('editor-input').value;
+  for (const part of buildEditorDiff(source, lastCorrections)) {
+    if (part.kind === 'unchanged') {
+      fragment.append(part.text);
+      continue;
+    }
+    const element = document.createElement(part.kind === 'deletion' ? 'del' : 'ins');
+    element.className = part.kind === 'deletion' ? 'diff-remove' : 'diff-add';
+    element.textContent = part.text;
+    fragment.append(element);
+  }
+  body.replaceChildren(fragment);
 }
 
 function renderResult(
@@ -303,7 +341,6 @@ function renderResult(
   baseRevision?: number,
 ): void {
   lastCorrections = corrections.map((correction) => ({ ...correction }));
-  lastResultConfigKey = configKey ?? null;
   lastCorrected = applyCorrections(text, corrections);
   const count = corrections.length;
 
@@ -312,17 +349,9 @@ function renderResult(
     count === 0 ? '✓ Looks good' : `${count} correction${count === 1 ? '' : 's'}`;
   resultCount.className = `result-count ${count === 0 ? 'clean' : 'changed'}`;
 
-  const body = el('result-body');
-  body.replaceChildren(
-    ...buildEditorDiff(text, corrections).map((part) => {
-      if (part.kind === 'unchanged') return document.createTextNode(part.text);
-      const element = document.createElement(part.kind === 'deletion' ? 'del' : 'mark');
-      element.className = part.kind === 'deletion' ? 'diff-remove' : 'diff-add';
-      element.textContent = part.text;
-      return element;
-    }),
-  );
-
+  el('changes-toggle').hidden = count === 0;
+  renderResultBody();
+  el('result-body').scrollTop = 0;
   el<HTMLButtonElement>('editor-use').hidden = count === 0;
   el('editor-result').hidden = false;
   setHint('');
@@ -334,16 +363,17 @@ function renderResult(
 async function correctNow(text: string): Promise<void> {
   const seq = ++editorSeq;
   inFlight = true;
+  hideResult();
   updateEditorControls();
   updateEditorHint();
 
-  const baseRevision = await savedRevisionFor(text);
-  if (seq !== editorSeq || el<HTMLTextAreaElement>('editor-input').value !== text) return;
   const corrections: Correction[] = [];
   let startOffset = 0;
   let configKey: string | undefined;
   let configRestarts = 0;
   try {
+    const baseRevision = await savedRevisionFor(text);
+    if (seq !== editorSeq || el<HTMLTextAreaElement>('editor-input').value !== text) return;
     while (true) {
       const result = await sendToBackground<CheckResult>({
         type: 'correct',
@@ -354,6 +384,8 @@ async function correctNow(text: string): Promise<void> {
         configKey,
       });
       if (seq !== editorSeq || el<HTMLTextAreaElement>('editor-input').value !== text) return;
+      if (result.sourceText !== text)
+        throw new Error('The result was for different text. Check again.');
       if (result.configurationChanged) {
         if (++configRestarts > 3) throw new Error('Grammar-check settings kept changing.');
         corrections.length = 0;
@@ -372,24 +404,22 @@ async function correctNow(text: string): Promise<void> {
       startOffset = result.nextOffset;
       setHint(`Checking… ${Math.min(99, Math.round((startOffset / text.length) * 100))}%`);
     }
+    renderResult(text, corrections, configKey, baseRevision);
   } catch (error) {
     if (seq !== editorSeq) return;
-    inFlight = false;
-    updateEditorControls();
-    setHint(errorMessage(error) || 'Something went wrong. Try again.');
-    return;
+    setHint(errorMessage(error) || 'Something went wrong. Try again.', true);
+  } finally {
+    if (seq === editorSeq) {
+      inFlight = false;
+      updateEditorControls();
+    }
   }
-
-  if (seq !== editorSeq) return;
-  inFlight = false;
-  updateEditorControls();
-  // Only render if the input still matches what we corrected.
-  if (el<HTMLTextAreaElement>('editor-input').value !== text) return;
-  renderResult(text, corrections, configKey, baseRevision);
 }
 
 function runEditorCorrect(): void {
   if (editorTimer !== null) clearTimeout(editorTimer);
+  editorTimer = null;
+  if (inFlight || composing) return;
   const text = el<HTMLTextAreaElement>('editor-input').value;
   if (!text.trim()) {
     editorSeq++; // cancel any in-flight render
@@ -404,44 +434,54 @@ function runEditorCorrect(): void {
 
 function scheduleEditorCorrect(delay = 700): void {
   if (editorTimer !== null) clearTimeout(editorTimer);
+  if (!el<HTMLTextAreaElement>('editor-input').value.trim()) return;
   editorTimer = window.setTimeout(() => runEditorCorrect(), delay);
 }
 
-async function copyResult(): Promise<void> {
+function resetCopyFeedback(): void {
+  if (copyTimer !== null) clearTimeout(copyTimer);
+  copyTimer = null;
   const copyBtn = el<HTMLButtonElement>('editor-copy');
-  const original = copyBtn.textContent;
-  const flash = (label: string): void => {
-    copyBtn.textContent = label;
-    copyBtn.classList.add('copied');
-    window.setTimeout(() => {
-      copyBtn.textContent = original ?? 'Copy';
-      copyBtn.classList.remove('copied');
-    }, 1200);
-  };
+  copyBtn.disabled = false;
+  copyBtn.textContent = 'Copy text';
+  copyBtn.classList.remove('copied');
+}
+
+async function copyResult(): Promise<void> {
+  const seq = editorSeq;
+  const copyBtn = el<HTMLButtonElement>('editor-copy');
+  resetCopyFeedback();
+  copyBtn.disabled = true;
   try {
     await navigator.clipboard.writeText(lastCorrected);
-    flash('Copied!');
+    if (seq !== editorSeq) return;
+    copyBtn.textContent = 'Copied!';
+    copyBtn.classList.add('copied');
+    copyTimer = window.setTimeout(resetCopyFeedback, 1500);
+    setHint('');
   } catch {
-    const ta = document.createElement('textarea');
-    ta.value = lastCorrected;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    try {
-      document.execCommand('copy');
-      flash('Copied!');
-    } catch {
-      flash('Press Ctrl+C');
-    }
-    ta.remove();
+    if (seq !== editorSeq) return;
+    // Leave only the final text selected for a real manual copy.
+    el<HTMLInputElement>('show-changes').checked = false;
+    renderResultBody();
+    const body = el('result-body');
+    body.focus();
+    window.getSelection()?.selectAllChildren(body);
+    setHint(`Clipboard unavailable. Press ${shortcutKey}+C to copy the selected text.`, true);
+  } finally {
+    if (seq === editorSeq) copyBtn.disabled = false;
   }
 }
 
 async function openExpandedEditor(): Promise<void> {
+  if (temporarySelection) return;
   const button = el<HTMLButtonElement>('open-editor-page');
   button.disabled = true;
-  if (!(await persistEditorState()).saved) {
+  // Expanding an untouched, potentially older popup must never overwrite a
+  // newer draft in another window. Only wait for edits already in progress.
+  const text = el<HTMLTextAreaElement>('editor-input').value;
+  if (editorTouched && (await savedRevisionFor(text)) === undefined) {
+    setHint('Draft not saved. Save your changes before opening the full-page editor.', true);
     button.disabled = false;
     return;
   }
@@ -452,7 +492,7 @@ async function openExpandedEditor(): Promise<void> {
   try {
     await chrome.tabs.create({ url: url.toString(), active: true });
   } catch (error) {
-    setHint(`Could not open the full-page editor: ${errorMessage(error)}`);
+    setHint(`Could not open the full-page editor: ${errorMessage(error)}`, true);
   } finally {
     button.disabled = false;
   }
@@ -460,40 +500,46 @@ async function openExpandedEditor(): Promise<void> {
 
 function wireEditor(): void {
   const input = el<HTMLTextAreaElement>('editor-input');
-  input.addEventListener('input', () => {
-    editorTouched = true;
-    editorSeq++;
-    inFlight = false;
-    hideResult();
-    setHint('');
-    updateEditorControls();
-    void persistEditorState();
-    scheduleEditorCorrect();
-  });
-  el<HTMLButtonElement>('editor-correct').addEventListener('click', () => runEditorCorrect());
-  el<HTMLButtonElement>('editor-clear').addEventListener('click', () => {
+  const edited = (): void => {
     editorTouched = true;
     if (editorTimer !== null) clearTimeout(editorTimer);
     editorTimer = null;
     editorSeq++;
     inFlight = false;
-    input.value = '';
     hideResult();
     setHint('');
     updateEditorControls();
-    void persistEditorState();
+    if (composing) return;
+    persistEditorState();
+    scheduleEditorCorrect();
+  };
+  input.addEventListener('compositionstart', () => {
+    composing = true;
+    edited();
+  });
+  input.addEventListener('compositionend', () => {
+    composing = false;
+    edited();
+  });
+  input.addEventListener('input', edited);
+  el('show-changes').addEventListener('change', renderResultBody);
+  el<HTMLButtonElement>('editor-correct').addEventListener('click', () => runEditorCorrect());
+  el<HTMLButtonElement>('editor-clear').addEventListener('click', () => {
+    input.value = '';
+    edited();
+    if (temporarySelection) {
+      temporarySelection = false;
+      editorTouched = false;
+      setDraftStatus('Autosaves');
+      updateEditorControls();
+      void resumeDraft();
+    }
     input.focus();
   });
   el<HTMLButtonElement>('editor-copy').addEventListener('click', () => void copyResult());
   el<HTMLButtonElement>('editor-use').addEventListener('click', () => {
-    editorTouched = true;
-    const corrected = lastCorrected;
-    editorSeq++;
-    inFlight = false;
-    input.value = corrected;
-    hideResult();
-    updateEditorControls();
-    void persistEditorState();
+    input.value = lastCorrected;
+    edited();
     input.focus();
     runEditorCorrect();
   });
@@ -502,7 +548,7 @@ function wireEditor(): void {
   });
   // Ctrl/Cmd+Enter to correct immediately.
   input.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    if (!e.isComposing && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {
       e.preventDefault();
       runEditorCorrect();
     }
@@ -553,9 +599,8 @@ function renderControls(): void {
   const siteToggle = el<HTMLInputElement>('toggle-site');
   const siteLabel = el('site-label');
   if (origin) {
-    // Local files share one opaque origin; label it "This page" (clearer than
-    // "file://"). Toggling it enables/disables checking on local file pages.
-    siteLabel.textContent = origin === 'file://' ? 'This page' : new URL(origin).host;
+    siteLabel.textContent = origin === 'file://' ? 'All local files' : new URL(origin).host;
+    siteLabel.title = origin;
     siteToggle.checked = isSiteEnabled(settings, origin);
     siteToggle.disabled = !settings.enabled;
   } else {
@@ -568,6 +613,11 @@ function renderControls(): void {
   if (modelSelect.options.length === 0) {
     modelSelect.add(new Option('Recommended for this device', AUTO_MODEL));
     for (const preset of MODEL_PRESETS) modelSelect.add(new Option(preset.label, preset.id));
+  }
+  for (const option of modelSelect.options) {
+    option.disabled =
+      settings.device === 'wasm' &&
+      MODEL_PRESETS.some((preset) => preset.id === option.value && preset.requiresWebGPU);
   }
   modelSelect.value = settings.model;
 
@@ -614,6 +664,7 @@ function renderEngineBadge(backend: Settings['backend']): void {
   const { text, cls } = map[aiAvailability];
   badge.textContent = text;
   badge.className = `engine-badge ${cls}`;
+  badge.disabled = cls !== 'warn';
   badge.hidden = false;
 }
 
@@ -641,12 +692,16 @@ function renderEngine(): void {
 
 async function loadAiAvailability(): Promise<void> {
   const lm = globalThis.LanguageModel;
+  const language = settings?.language;
   if (!lm) {
     aiAvailability = 'unsupported';
   } else {
     try {
-      aiAvailability = await lm.availability(promptApiLanguageOptions(settings?.language));
+      const availability = await lm.availability(promptApiLanguageOptions(language));
+      if (language !== settings?.language) return;
+      aiAvailability = availability;
     } catch {
+      if (language !== settings?.language) return;
       aiAvailability = 'unsupported';
     }
   }
@@ -661,10 +716,7 @@ async function updateSettings(patch: Partial<Settings>): Promise<void> {
     patch,
   });
   if (!next) throw new Error('The extension did not return updated settings.');
-  if (generation === settingsChangeGeneration) {
-    settings = next;
-    renderControls();
-  }
+  if (generation === settingsChangeGeneration) acceptSettings(next);
   try {
     renderStatus(
       await sendToBackground<ModelStatus | null>({ type: 'status', target: 'background' }),
@@ -674,14 +726,13 @@ async function updateSettings(patch: Partial<Settings>): Promise<void> {
   }
 }
 
-const EDITOR_RUNNER_SETTINGS: ReadonlySet<keyof Settings> = new Set([
-  'backend',
-  'model',
-  'device',
-  'language',
-]);
-
-function invalidateEditorForRunnerChange(): boolean {
+function acceptSettings(next: Settings): void {
+  const runnerChanged =
+    settings !== null && runnerSettingsKey(settings) !== runnerSettingsKey(next);
+  settings = next;
+  renderControls();
+  if (!runnerChanged) return;
+  void loadAiAvailability();
   const input = el<HTMLTextAreaElement>('editor-input');
   if (editorTimer !== null) clearTimeout(editorTimer);
   editorTimer = null;
@@ -689,22 +740,15 @@ function invalidateEditorForRunnerChange(): boolean {
   inFlight = false;
   hideResult();
   updateEditorControls();
-  const hasText = Boolean(input.value.trim());
-  setHint(hasText ? 'Engine changed. Restarting check…' : '');
-  return hasText;
+  setHint(input.value.trim() ? 'Engine changed. Restarting check…' : '');
+  scheduleEditorCorrect(150);
 }
 
 function updateSettingsFromUi(patch: Partial<Settings>): void {
-  const restartEditor =
-    Object.keys(patch).some((key) => EDITOR_RUNNER_SETTINGS.has(key as keyof Settings)) &&
-    invalidateEditorForRunnerChange();
-  void updateSettings(patch)
-    .catch((error: unknown) => reportPopupError('Settings could not be saved.', error))
-    .finally(() => {
-      if (restartEditor && el<HTMLTextAreaElement>('editor-input').value.trim()) {
-        scheduleEditorCorrect(150);
-      }
-    });
+  void updateSettings(patch).catch((error: unknown) => {
+    renderControls();
+    reportPopupError('Settings could not be saved.', error);
+  });
 }
 
 function openOptionsPage(): void {
@@ -786,19 +830,24 @@ async function consumePendingCorrection(): Promise<boolean> {
     if (!response.ok) throw new Error(response.error ?? 'The selected text could not be loaded.');
     pending = response.pending ?? null;
   } catch (error) {
-    setHint(errorMessage(error));
+    setHint(errorMessage(error), true);
     return false;
   }
   const text = pending?.text;
   if (!text?.trim()) return false;
   if (editorTouched) return false;
 
+  // The right-click handoff is session-only. Do not replace a durable draft
+  // or attach a temporary result to a previous draft's revision.
+  temporarySelection = true;
+  editorTouched = true;
   activateTab('editor');
   const input = el<HTMLTextAreaElement>('editor-input');
   input.value = text;
+  setDraftStatus('Temporary');
+  el('editor-save-status').title = 'This selection is not saved. Your draft is unchanged.';
   updateEditorControls();
   input.focus();
-  await persistEditorState();
   runEditorCorrect();
   return true;
 }
@@ -849,6 +898,20 @@ async function restoreEditorDraft(): Promise<{ restored: boolean; hasResult: boo
   return { restored: true, hasResult };
 }
 
+async function resumeDraft(): Promise<void> {
+  const expand = el<HTMLButtonElement>('open-editor-page');
+  expand.disabled = true;
+  const restored = await restoreEditorDraft();
+  expand.disabled = false;
+  if (editorTouched) return;
+  const input = el<HTMLTextAreaElement>('editor-input');
+  if (!el('panel-editor').hidden) {
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  }
+  if (restored.restored && !restored.hasResult) scheduleEditorCorrect(expandedView ? 250 : 700);
+}
+
 async function init(): Promise<void> {
   document.body.classList.toggle('expanded-view', expandedView);
   el<HTMLButtonElement>('open-editor-page').hidden = expandedView;
@@ -880,12 +943,7 @@ async function init(): Promise<void> {
   void loadAiAvailability();
   onSettingsChanged((next) => {
     settingsChangeGeneration++;
-    const runnerChanged =
-      settings !== null && runnerSettingsKey(settings) !== runnerSettingsKey(next);
-    settings = next;
-    renderControls();
-    if (runnerChanged && invalidateEditorForRunnerChange()) scheduleEditorCorrect(150);
-    if (runnerChanged) void loadAiAvailability();
+    acceptSettings(next);
   });
 
   chrome.runtime.onMessage.addListener((message: unknown, sender) => {
@@ -900,17 +958,7 @@ async function init(): Promise<void> {
     await sendToBackground<ModelStatus | null>({ type: 'status', target: 'background' }),
   );
 
-  // A pending selection (from the context menu) takes over the editor; otherwise
-  // restore the durable draft and resume an unfinished automatic check.
-  if (!(await consumePendingCorrection())) {
-    const restored = await restoreEditorDraft();
-    const input = el<HTMLTextAreaElement>('editor-input');
-    input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
-    if (restored.restored && !restored.hasResult) {
-      scheduleEditorCorrect(expandedView ? 250 : 700);
-    }
-  }
+  if (expandedView || !(await consumePendingCorrection())) await resumeDraft();
 }
 
 void init().catch((error: unknown) =>

@@ -43,7 +43,10 @@ const requiredFiles = new Set([
   'manifest.json',
   'offscreen.js',
   'offscreen.html',
+  'ui.css',
+  'popup.js',
   'popup.css',
+  'options.js',
   'options.css',
   'LICENSE.txt',
   'THIRD_PARTY_NOTICES.txt',
@@ -57,8 +60,9 @@ const requiredFiles = new Set([
 for (const relative of requiredFiles) {
   const target = path.join(buildDir, relative);
   await access(target);
-  if (!(await stat(target)).isFile()) {
-    throw new Error(`Required build artifact is not a file: ${relative}`);
+  const info = await stat(target);
+  if (!info.isFile() || !info.size) {
+    throw new Error(`Required build artifact is not a nonempty file: ${relative}`);
   }
 }
 

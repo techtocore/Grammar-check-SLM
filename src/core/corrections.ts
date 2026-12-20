@@ -1,6 +1,6 @@
-import type { Correction, Sentence } from './types';
-import { diffWords } from './diff';
-import { tokenizeWords } from './tokenize';
+import type { Correction, Edit, Sentence, WordToken } from './types';
+import { alignWords } from './diff';
+import { countWords } from './tokenize';
 
 export interface AssembleOptions {
   /**
@@ -110,60 +110,53 @@ function normalizedCharacters(text: string): string {
   return text.normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
 }
 
-/** Levenshtein similarity normalized to 0..1. Sentences are bounded to 320 characters upstream. */
+/** Levenshtein distance only needs one row and the changed middle of each string. */
 function characterSimilarity(source: string, candidate: string): number {
-  const left = normalizedCharacters(source);
-  const right = normalizedCharacters(candidate);
+  let left = normalizedCharacters(source);
+  let right = normalizedCharacters(candidate);
   if (left === right) return 1;
   if (!left || !right) return 0;
+  if (right.length > left.length) [left, right] = [right, left];
+  let start = 0;
+  let end = right.length;
+  const delta = left.length - right.length;
+  while (start < end && left[start] === right[start]) start++;
+  while (end > start && left[end + delta - 1] === right[end - 1]) end--;
+  const width = end - start;
+  if (!width) return 1 - delta / left.length;
 
-  let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
-  for (let leftIndex = 1; leftIndex <= left.length; leftIndex++) {
-    const current = [leftIndex];
-    for (let rightIndex = 1; rightIndex <= right.length; rightIndex++) {
-      const substitution =
-        previous[rightIndex - 1]! + (left[leftIndex - 1] === right[rightIndex - 1] ? 0 : 1);
-      current[rightIndex] = Math.min(
-        previous[rightIndex]! + 1,
-        current[rightIndex - 1]! + 1,
-        substitution,
-      );
+  const row = new Uint32Array(width + 1);
+  for (let j = 0; j <= width; j++) row[j] = j;
+  for (let i = 1; i <= width + delta; i++) {
+    let diagonal = row[0]!;
+    row[0] = i;
+    for (let j = 1; j <= width; j++) {
+      const above = row[j]!;
+      const cost = left[start + i - 1] === right[start + j - 1] ? 0 : 1;
+      row[j] = Math.min(above + 1, row[j - 1]! + 1, diagonal + cost);
+      diagonal = above;
     }
-    previous = current;
   }
-  const distance = previous[right.length]!;
-  return 1 - distance / Math.max(left.length, right.length);
+  return 1 - row[width]! / left.length;
 }
 
-function rawQuestionStarter(text: string, locale: string): string | undefined {
-  return tokenizeWords(text, locale)[0]
-    ?.text.toLocaleLowerCase()
-    .replaceAll('\u2018', "'")
-    .replaceAll('\u2019', "'");
+function normalizedWord(token: WordToken): string {
+  return token.text.toLowerCase().replaceAll('\u2018', "'").replaceAll('\u2019', "'");
 }
 
-function questionStarter(text: string, locale: string): string | undefined {
-  const rawFirst = rawQuestionStarter(text, locale);
-  const first = rawFirst ? (AUXILIARY_CONTRACTIONS[rawFirst] ?? rawFirst) : undefined;
+function questionStarter(words: readonly string[]): string | undefined {
+  const raw = words[0];
+  const first =
+    raw && Object.hasOwn(AUXILIARY_CONTRACTIONS, raw) ? AUXILIARY_CONTRACTIONS[raw] : raw;
   return first && (WH_QUESTION_WORDS.has(first) || QUESTION_AUXILIARIES.has(first))
     ? first
     : undefined;
 }
 
-function questionIsNegated(text: string, locale: string): boolean {
-  return tokenizeWords(text, locale)
+function questionIsNegated(words: readonly string[]): boolean {
+  return words
     .slice(0, 4)
-    .some((token) => {
-      const word = token.text
-        .toLocaleLowerCase()
-        .replaceAll('\u2018', "'")
-        .replaceAll('\u2019', "'");
-      return word === 'not' || Object.hasOwn(AUXILIARY_CONTRACTIONS, word);
-    });
-}
-
-function implicitQuestionStarter(text: string, locale: string): string | undefined {
-  return questionStarter(text, locale);
+    .some((word) => word === 'not' || Object.hasOwn(AUXILIARY_CONTRACTIONS, word));
 }
 
 function hasQuestionMarker(text: string, locale: string): boolean {
@@ -180,14 +173,9 @@ function compatibleAuxiliary(source: string, candidate: string | undefined): boo
 }
 
 function isAuxiliaryLedDeclarativeRepair(
-  source: string,
-  candidate: string,
-  locale: string,
+  sourceWords: readonly string[],
+  candidateWords: readonly string[],
 ): boolean {
-  const sourceWords = tokenizeWords(source, locale).map((token) => token.text.toLocaleLowerCase());
-  const candidateWords = tokenizeWords(candidate, locale).map((token) =>
-    token.text.toLocaleLowerCase(),
-  );
   const sourceFirst = sourceWords[0];
   if (!sourceFirst || !QUESTION_AUXILIARIES.has(sourceFirst)) return false;
 
@@ -198,26 +186,30 @@ function isAuxiliaryLedDeclarativeRepair(
   return sourceSecond !== undefined && candidateWords[0] === `${sourceFirst}${sourceSecond}`;
 }
 
-function preservesQuestionIntent(source: string, candidate: string, locale: string): boolean {
+function preservesQuestionIntent(
+  source: string,
+  candidate: string,
+  locale: string,
+  sourceWords: readonly string[],
+  candidateWords: readonly string[],
+): boolean {
   const sourceHasQuestionMarker = hasQuestionMarker(source, locale);
   if (!sourceHasQuestionMarker && /[.。][\s"'’”)\]}]*$/u.test(source.trim())) {
     return true;
   }
-  const sourceStarter = sourceHasQuestionMarker
-    ? questionStarter(source, locale)
-    : implicitQuestionStarter(source, locale);
+  const sourceStarter = questionStarter(sourceWords);
   if (!sourceHasQuestionMarker && !sourceStarter) return true;
-  if (!sourceHasQuestionMarker && isAuxiliaryLedDeclarativeRepair(source, candidate, locale)) {
+  if (!sourceHasQuestionMarker && isAuxiliaryLedDeclarativeRepair(sourceWords, candidateWords)) {
     return true;
   }
 
   const candidateHasQuestionMarker = hasQuestionMarker(candidate, locale);
-  const candidateStarter = questionStarter(candidate, locale);
+  const candidateStarter = questionStarter(candidateWords);
   if (sourceHasQuestionMarker && !candidateHasQuestionMarker) return false;
   if (!candidateHasQuestionMarker && /[.!。！][\s"'’”)\]}]*$/u.test(candidate.trim())) {
     return false;
   }
-  if (sourceStarter && questionIsNegated(source, locale) !== questionIsNegated(candidate, locale)) {
+  if (sourceStarter && questionIsNegated(sourceWords) !== questionIsNegated(candidateWords)) {
     return false;
   }
   if (sourceStarter && WH_QUESTION_WORDS.has(sourceStarter)) {
@@ -227,51 +219,48 @@ function preservesQuestionIntent(source: string, candidate: string, locale: stri
   return candidateHasQuestionMarker;
 }
 
-function normalizedWord(word: string): string {
-  return word.toLocaleLowerCase().replaceAll('\u2018', "'").replaceAll('\u2019', "'");
-}
-
 function compactWord(word: string): string {
-  return normalizedWord(word).replaceAll("'", '');
+  return word.replaceAll("'", '');
 }
 
-function firstPersonForms(text: string, locale: string): Set<string> {
-  const forms = new Set<string>();
-  for (const token of tokenizeWords(text, locale)) {
-    const normalized = normalizedWord(token.text);
-    const contractionRoot = normalized.split("'", 1)[0] ?? normalized;
-    if (FIRST_PERSON_WORDS.has(normalized) || contractionRoot === 'i' || contractionRoot === 'we') {
-      forms.add(compactWord(normalized));
+function isFirstPerson(word: string): boolean {
+  return FIRST_PERSON_WORDS.has(word) || word.startsWith("i'") || word.startsWith("we'");
+}
+
+function introducesFirstPerson(source: readonly string[], candidate: readonly string[]): boolean {
+  if (source.some(isFirstPerson) || !candidate.some(isFirstPerson)) return false;
+  const existing = new Set(source.map(compactWord));
+  return candidate.some((word) => isFirstPerson(word) && !existing.has(compactWord(word)));
+}
+
+/** Both lists are in source order, so each word need only be visited once. */
+function changedWordCount(
+  words: readonly WordToken[],
+  edits: readonly Edit[],
+  locale: string,
+): number {
+  let changed = 0;
+  let index = 0;
+  for (const edit of edits) {
+    if (edit.kind === 'insert') {
+      changed += countWords(edit.suggestion, locale);
+      continue;
+    }
+    while (index < words.length && words[index]!.end <= edit.start) index++;
+    while (index < words.length && words[index]!.start < edit.end) {
+      changed++;
+      index++;
     }
   }
-  return forms;
+  return changed;
 }
 
-function introducesFirstPerson(source: string, candidate: string, locale: string): boolean {
-  if (firstPersonForms(source, locale).size > 0) return false;
-  const candidateForms = firstPersonForms(candidate, locale);
-  if (candidateForms.size === 0) return false;
-  const sourceWords = new Set(
-    tokenizeWords(source, locale).map((token) => compactWord(token.text)),
-  );
-  return [...candidateForms].some((form) => !sourceWords.has(form));
-}
-
-/**
- * Maps per-sentence model output to absolute-offset {@link Correction}s over the
- * full field text. Pure and deterministic — the heart of the checker's
- * correctness, fully unit-tested.
- *
- * Includes several hallucination guards so a generative SLM that paraphrases,
- * expands, or truncates a sentence (instead of merely fixing it) is silently
- * ignored rather than shown as a wall of bogus suggestions.
- */
-export function assembleCorrections(
-  text: string,
-  sentences: readonly Sentence[],
-  correctedSentences: readonly string[],
+/** Return sentence-relative edits so repeated sentences can reuse the entire analysis. */
+export function sentenceEdits(
+  source: string,
+  corrected: string,
   options: AssembleOptions = {},
-): Correction[] {
+): Edit[] {
   const {
     maxWordRatio,
     maxLengthRatio,
@@ -283,68 +272,62 @@ export function assembleCorrections(
     ...DEFAULTS,
     ...options,
   };
-  const corrections: Correction[] = [];
+  const candidate = corrected.trim();
+  if (source.length < minSentenceLength || !candidate || candidate === source.trim()) return [];
+  const lengthRatio = candidate.length / source.length;
+  if (lengthRatio > maxLengthRatio || lengthRatio < minLengthRatio) return [];
+  if (characterSimilarity(source, candidate) < minCharacterSimilarity) return [];
 
-  for (let i = 0; i < sentences.length; i++) {
-    const sentence = sentences[i];
-    const corrected = correctedSentences[i];
-    if (!sentence || corrected === undefined) continue;
-    if (sentence.text.length < minSentenceLength) continue;
-
-    const cleanedCorrected = corrected.trim();
-    if (!cleanedCorrected || cleanedCorrected === sentence.text.trim()) continue;
-
-    const edits = diffWords(sentence.text, cleanedCorrected, locale);
-    if (edits.length === 0) continue;
-
-    // Hallucination guards.
-    const lengthRatio = cleanedCorrected.length / sentence.text.length;
-    if (lengthRatio > maxLengthRatio || lengthRatio < minLengthRatio) continue;
-    if (characterSimilarity(sentence.text, cleanedCorrected) < minCharacterSimilarity) continue;
-
-    // A grammar correction must preserve the input's communicative role. These
-    // checks deterministically reject common chat-style answers.
-    if (!preservesQuestionIntent(sentence.text, cleanedCorrected, locale)) continue;
-    if (introducesFirstPerson(sentence.text, cleanedCorrected, locale)) continue;
-
-    const originalTokens = tokenizeWords(sentence.text, locale);
-    const changedSourceTokens = originalTokens.filter((token) =>
-      edits.some(
-        (edit) => edit.kind !== 'insert' && token.start < edit.end && token.end > edit.start,
-      ),
-    ).length;
-    const insertedTokens = edits
-      .filter((edit) => edit.kind === 'insert')
-      .reduce((count, edit) => count + tokenizeWords(edit.suggestion, locale).length, 0);
-    const changedTokens = changedSourceTokens + insertedTokens;
-    const wordRatio = originalTokens.length > 0 ? changedTokens / originalTokens.length : 0;
-    if (originalTokens.length >= 3 && wordRatio >= maxWordRatio) continue;
-
-    for (const edit of edits) {
-      corrections.push({
-        start: sentence.start + edit.start,
-        end: sentence.start + edit.end,
-        original: edit.original,
-        suggestion: edit.suggestion,
-        kind: edit.kind,
-      });
-    }
+  const { edits, sourceWords, targetWords } = alignWords(source, candidate, locale);
+  if (!edits.length) return [];
+  if (
+    sourceWords.length >= 3 &&
+    changedWordCount(sourceWords, edits, locale) / sourceWords.length >= maxWordRatio
+  ) {
+    return [];
   }
+  const from = sourceWords.map(normalizedWord);
+  const to = targetWords.map(normalizedWord);
+  if (!preservesQuestionIntent(source, candidate, locale, from, to)) return [];
+  if (introducesFirstPerson(from, to)) return [];
+  return edits;
+}
 
+export function offsetEdits(edits: readonly Edit[], offset: number): Correction[] {
+  return edits.map((edit) => ({ ...edit, start: offset + edit.start, end: offset + edit.end }));
+}
+
+/** Map per-sentence model output to offsets in the exact field snapshot. */
+export function assembleCorrections(
+  text: string,
+  sentences: readonly Sentence[],
+  correctedSentences: readonly string[],
+  options: AssembleOptions = {},
+): Correction[] {
+  const corrections: Correction[] = [];
+  for (const [i, sentence] of sentences.entries()) {
+    const corrected = correctedSentences[i];
+    if (corrected === undefined || text.slice(sentence.start, sentence.end) !== sentence.text)
+      continue;
+    const edits = sentenceEdits(sentence.text, corrected, options);
+    corrections.push(...offsetEdits(edits, sentence.start));
+  }
   return corrections;
 }
 
-/**
- * Applies a set of corrections to text, returning the corrected string.
- * Corrections are applied from right to left so earlier offsets stay valid.
- */
+/** Build the result in one pass rather than copying the document for each edit. */
 export function applyCorrections(text: string, corrections: readonly Correction[]): string {
-  const sorted = [...corrections].sort((a, b) => b.start - a.start || b.end - a.end);
-  let result = text;
-  for (const c of sorted) {
-    result = result.slice(0, c.start) + c.suggestion + result.slice(c.end);
+  if (!corrections.length) return text;
+  const sorted = [...corrections].sort((a, b) => a.start - b.start || a.end - b.end);
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const correction of sorted) {
+    if (correction.start < cursor) continue;
+    parts.push(text.slice(cursor, correction.start), correction.suggestion);
+    cursor = correction.end;
   }
-  return result;
+  parts.push(text.slice(cursor));
+  return parts.join('');
 }
 
 /** Applies a single correction to text. */

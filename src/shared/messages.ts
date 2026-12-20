@@ -1,7 +1,7 @@
 import type { Correction } from '../core/types';
 import { isEditorDraft, type EditorDraft } from './editor-draft';
 import type { DevicePreference } from './models';
-import type { Backend, Settings } from './settings';
+import { normalizeSettings, type Backend, type Settings } from './settings';
 
 export type ModelState = 'idle' | 'loading' | 'ready' | 'error' | 'disabled';
 
@@ -14,6 +14,13 @@ export interface ModelStatus {
   message?: string;
   error?: string;
 }
+
+export const DEVICE_LABEL: Record<ModelStatus['device'], string> = {
+  webgpu: 'WebGPU',
+  wasm: 'WASM',
+  'built-in': 'Chrome AI',
+  unknown: '',
+};
 
 /**
  * Preferences handed to the offscreen model runner. The runner itself detects
@@ -61,6 +68,7 @@ export interface ModelInfo {
   description: string;
   approxDownloadMB: number;
   requiresWebGPU: boolean;
+  compatible: boolean;
   cached: boolean;
   partial: boolean;
   /** A completed legacy cache is usable, but the current export is not downloaded yet. */
@@ -252,6 +260,21 @@ function isOffset(value: unknown): value is number | undefined {
   );
 }
 
+function isProgress(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100;
+}
+
+function isRunnerConfig(value: unknown): value is RunnerConfig {
+  if (!isRecord(value)) return false;
+  const { backend, device, model, language } = normalizeSettings(value);
+  return (
+    value.backend === backend &&
+    value.device === device &&
+    value.model === model &&
+    value.language === language
+  );
+}
+
 function senderContext(sender: chrome.runtime.MessageSender, extensionId: string): SenderContext {
   if (sender.id !== extensionId) return 'unknown';
 
@@ -366,7 +389,7 @@ export function isOffscreenMessage(msg: unknown): msg is OffscreenMessage {
     case 'check':
       return hasText(msg.requestId) && typeof msg.text === 'string' && isOffset(msg.startOffset);
     case 'config':
-      return isRecord(msg.config);
+      return isRunnerConfig(msg.config);
     case 'download':
       return (
         hasText(msg.modelId) &&
@@ -388,8 +411,23 @@ export function isOffscreenMessage(msg: unknown): msg is OffscreenMessage {
 }
 
 export function isStatusBroadcast(msg: unknown): msg is StatusBroadcast {
+  if (
+    !isRecord(msg) ||
+    msg.target !== 'ui' ||
+    msg.type !== 'status:changed' ||
+    !isRecord(msg.status)
+  )
+    return false;
+  const { state, progress, modelId, device, message, error } = msg.status;
   return (
-    typeof msg === 'object' && msg !== null && (msg as { type?: string }).type === 'status:changed'
+    typeof state === 'string' &&
+    ['idle', 'loading', 'ready', 'error', 'disabled'].includes(state) &&
+    isProgress(progress) &&
+    typeof modelId === 'string' &&
+    typeof device === 'string' &&
+    ['webgpu', 'wasm', 'built-in', 'unknown'].includes(device) &&
+    (message === undefined || typeof message === 'string') &&
+    (error === undefined || typeof error === 'string')
   );
 }
 
@@ -399,11 +437,9 @@ export function isDownloadProgress(msg: unknown): msg is DownloadProgress {
     msg.type !== 'download:progress' ||
     msg.target !== 'ui' ||
     !hasText(msg.modelId) ||
-    !['downloading', 'done', 'error', 'cancelled'].includes(String(msg.state)) ||
-    typeof msg.progress !== 'number' ||
-    !Number.isFinite(msg.progress) ||
-    msg.progress < 0 ||
-    msg.progress > 100
+    typeof msg.state !== 'string' ||
+    !['downloading', 'done', 'error', 'cancelled'].includes(msg.state) ||
+    !isProgress(msg.progress)
   ) {
     return false;
   }
@@ -477,5 +513,7 @@ export function broadcastDownload(progress: Omit<DownloadProgress, 'type' | 'tar
 
 /** Generates a unique request id. */
 export function newRequestId(): string {
-  return crypto.randomUUID();
+  // Content scripts on HTTP pages may lack the secure-context-only randomUUID.
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  return crypto.getRandomValues(new Uint32Array(4)).join('-');
 }

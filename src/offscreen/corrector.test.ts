@@ -54,6 +54,57 @@ describe('Corrector', () => {
     );
   });
 
+  it('never reports or caches an empty model response as clean', async () => {
+    const generate = vi
+      .fn<Backend['generate']>()
+      .mockResolvedValueOnce(' ')
+      .mockResolvedValue('She goes home.');
+    const corrector = new Corrector(vi.fn(), () => [() => fakeBackend(generate)]);
+    await corrector.setConfig(CONFIG);
+    await expect(corrector.correct('She go home.')).rejects.toThrow('returned no text');
+    expect((await corrector.correct('She go home.')).corrections).toHaveLength(1);
+  });
+
+  it('does not load weights for blank or uncheckably short text', async () => {
+    const load = vi.fn<Backend['load']>();
+    const corrector = new Corrector(vi.fn(), () => [
+      () => fakeBackend(vi.fn(), 'wasm', undefined, load),
+    ]);
+    await corrector.setConfig(CONFIG);
+    for (const text of [' \n ', 'a', `X${'\u0301'.repeat(330)}`]) {
+      await expect(corrector.correct(text)).resolves.toEqual({
+        corrections: [],
+        complete: true,
+        nextOffset: text.length,
+      });
+    }
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('reuses sentence edits at new offsets without reusing a stale language or session', async () => {
+    const generate = vi.fn(() => Promise.resolve('She goes home.'));
+    const load = vi
+      .fn<Backend['load']>()
+      .mockResolvedValue({ label: 'Test', modelId: 'test', device: 'wasm' });
+    const backend = fakeBackend(generate, 'wasm', undefined, load);
+    const corrector = new Corrector(vi.fn(), () => [() => backend]);
+    await corrector.setConfig(CONFIG);
+    const source = 'She go home.';
+    const first = await corrector.correct(source);
+    first.corrections[0]!.suggestion = 'mutated';
+    const text = `  ${source}\n${source}`;
+    const second = await corrector.correct(text);
+    expect(applyCorrections(text, second.corrections)).toBe('  She goes home.\nShe goes home.');
+    expect(generate).toHaveBeenCalledOnce();
+    await corrector.setConfig({ ...CONFIG, language: 'fr' });
+    await corrector.correct(source);
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(load).toHaveBeenCalledOnce();
+    await corrector.reload();
+    await corrector.correct(source);
+    expect(generate).toHaveBeenCalledTimes(3);
+  });
+
   it('still assembles successful backend output into corrections', async () => {
     const backend = fakeBackend(vi.fn(() => Promise.resolve('This sentence has enough words.')));
     const corrector = new Corrector(vi.fn(), () => [() => backend]);
@@ -583,6 +634,29 @@ describe('Corrector', () => {
       ['onnx-community/Qwen3.5-0.8B-ONNX-OPT'],
       ['onnx-community/Qwen3.5-0.8B-ONNX'],
     ]);
+  });
+
+  it('releases a loaded legacy session only when its model is deleted', async () => {
+    const dispose = vi.fn(() => Promise.resolve());
+    const backend = fakeBackend(
+      vi.fn(),
+      'wasm',
+      dispose,
+      vi.fn<Backend['load']>().mockResolvedValue({
+        label: 'Legacy',
+        modelId: 'onnx-community/Qwen3.5-0.8B-ONNX',
+        device: 'webgpu',
+      }),
+    );
+    const corrector = new Corrector(vi.fn(), () => [() => backend]);
+    vi.mocked(deleteModelCache).mockResolvedValue(1);
+    await corrector.setConfig({ ...CONFIG, device: 'webgpu' });
+    await corrector.warmup();
+    await corrector.deleteModel('onnx-community/Qwen3-0.6B-ONNX');
+    expect(dispose).not.toHaveBeenCalled();
+    await corrector.deleteModel('onnx-community/Qwen3.5-0.8B-ONNX-OPT');
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(corrector.getStatus().state).toBe('idle');
   });
 
   it('cancels a queued model when onboarding switches back to the active download', async () => {

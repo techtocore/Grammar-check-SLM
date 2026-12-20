@@ -36,4 +36,18 @@ describe('runner usage persistence', () => {
 
     await expect(lastGrammarActivity()).resolves.toBeNull();
   });
+
+  it('retries a failed write instead of throttling activity that was never saved', async () => {
+    const set = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('storage busy'))
+      .mockResolvedValue(undefined);
+    vi.stubGlobal('chrome', { storage: { local: { get: vi.fn().mockResolvedValue({}), set } } });
+    const { lastGrammarActivity, recordGrammarActivity } = await import('./usage');
+    await expect(recordGrammarActivity(1000)).rejects.toThrow('storage busy');
+    await expect(lastGrammarActivity()).resolves.toBeNull();
+    await recordGrammarActivity(2000);
+    await expect(lastGrammarActivity()).resolves.toBe(2000);
+    expect(set).toHaveBeenCalledTimes(2);
+  });
 });

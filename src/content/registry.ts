@@ -2,16 +2,9 @@ import { ContentEditableAdapter } from './fields/contenteditable-adapter';
 import { TextInputAdapter } from './fields/text-input-adapter';
 import { FieldController } from './controller';
 import type { Tooltip } from './tooltip';
-import { fieldKindFor } from './fields/eligibility';
+import { deepActiveElement, fieldKindFor, isTextInput } from './fields/eligibility';
 import type { Settings } from '../shared/settings';
 import { requestCachedWarmup } from './warmup';
-
-/** The genuinely focused element, descending through open shadow roots. */
-function deepActiveElement(root: DocumentOrShadowRoot = document): Element | null {
-  const active = root.activeElement;
-  if (active?.shadowRoot) return deepActiveElement(active.shadowRoot) ?? active;
-  return active;
-}
 
 /**
  * Discovers editable fields lazily (on focus), attaches controllers, and cleans
@@ -25,7 +18,6 @@ export class FieldRegistry {
   constructor(
     private settings: Settings,
     private readonly tooltip: Tooltip,
-    private readonly origin: string | null,
   ) {}
 
   start(): void {
@@ -34,7 +26,6 @@ export class FieldRegistry {
     document.addEventListener('focusin', this.onFocusIn, true);
     const active = deepActiveElement();
     if (active instanceof HTMLElement) this.maybeAttach(active);
-    this.syncObserver();
   }
 
   /**
@@ -44,19 +35,34 @@ export class FieldRegistry {
    * until the user focuses an editable field.
    */
   private syncObserver(): void {
-    if (this.controllers.size > 0) {
-      if (!this.observer) {
-        this.observer = new MutationObserver((mutations) => this.onMutations(mutations));
-        this.observer.observe(document.documentElement, {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: ['contenteditable', 'type', 'readonly', 'disabled'],
-        });
-      }
-    } else if (this.observer) {
-      this.observer.disconnect();
+    this.observer?.disconnect();
+    if (!this.controllers.size) {
       this.observer = null;
+      return;
+    }
+    this.observer ??= new MutationObserver((mutations) => this.onMutations(mutations));
+    const roots = new Set<Node>([document]);
+    for (const element of this.controllers.keys()) {
+      let root = element.getRootNode();
+      while (root instanceof ShadowRoot && !roots.has(root)) {
+        roots.add(root);
+        root = root.host.getRootNode();
+      }
+    }
+    for (const root of roots) {
+      this.observer.observe(root, {
+        childList: true,
+        subtree: true,
+        attributeFilter: [
+          'contenteditable',
+          'type',
+          'readonly',
+          'disabled',
+          'autocomplete',
+          'aria-readonly',
+          'aria-disabled',
+        ],
+      });
     }
   }
 
@@ -76,22 +82,19 @@ export class FieldRegistry {
       this.stop();
       return;
     }
-    if (!this.started) this.start();
-    for (const [element, controller] of [...this.controllers]) {
-      if (!fieldKindFor(element, settings)) {
-        controller.destroy();
-        this.controllers.delete(element);
-      } else {
-        controller.updateSettings(settings);
-      }
+    if (!this.started) {
+      this.start();
+      return;
     }
+    this.pruneIneligible();
+    for (const controller of this.controllers.values()) controller.updateSettings(settings);
+    const active = deepActiveElement();
+    if (active instanceof HTMLElement) this.maybeAttach(active);
     this.syncObserver();
   }
 
   private readonly onFocusIn = (event: FocusEvent): void => {
-    // Fields removed from inside a shadow tree aren't reported by the
-    // documentElement observer, so reconcile on focus changes as a safety net.
-    if (this.pruneDisconnected()) this.syncObserver();
+    if (this.pruneIneligible()) this.syncObserver();
     // composedPath()[0] is the real focused node even inside an open shadow root
     // (event.target is retargeted to the shadow host). This lets us check fields
     // rendered by web components without walking every shadow tree.
@@ -99,16 +102,10 @@ export class FieldRegistry {
     if (target instanceof HTMLElement) this.maybeAttach(target);
   };
 
-  /**
-   * Destroys controllers whose field has left the DOM. `element.isConnected`
-   * catches removals the light-DOM MutationObserver and `Node.contains()` miss —
-   * notably fields inside shadow roots (removed from the shadow tree, or whose
-   * host was detached). Returns whether anything was pruned.
-   */
-  private pruneDisconnected(): boolean {
+  private pruneIneligible(): boolean {
     let pruned = false;
-    for (const [element, controller] of [...this.controllers]) {
-      if (!element.isConnected) {
+    for (const [element, controller] of this.controllers) {
+      if (!element.isConnected || !fieldKindFor(element, this.settings)) {
         controller.destroy();
         this.controllers.delete(element);
         pruned = true;
@@ -118,56 +115,19 @@ export class FieldRegistry {
   }
 
   private onMutations(mutations: MutationRecord[]): void {
-    const before = this.controllers.size;
-    let sawRemoval = false;
-    for (const mutation of mutations) {
-      if (mutation.type === 'attributes') {
-        const target = mutation.target;
-        // A field may have become ineligible (e.g. <input> changed to password,
-        // or contenteditable/readonly/disabled toggled). Stop checking it.
-        if (
-          target instanceof HTMLElement &&
-          this.controllers.has(target) &&
-          !fieldKindFor(target, this.settings)
-        ) {
-          this.controllers.get(target)?.destroy();
-          this.controllers.delete(target);
-        }
-        continue;
-      }
-      if (mutation.removedNodes.length > 0) sawRemoval = true;
-      for (const node of mutation.removedNodes) {
-        if (node instanceof HTMLElement) this.cleanupRemoved(node);
-      }
-    }
-    // A removed shadow host fires the observer but `host.contains(shadowField)`
-    // is false, so also prune any controller whose field is now disconnected.
-    if (sawRemoval) this.pruneDisconnected();
-    // If that emptied the controller set, stop observing until a field is focused.
-    if (this.controllers.size !== before) this.syncObserver();
-  }
-
-  private cleanupRemoved(removed: HTMLElement): void {
-    for (const [element, controller] of [...this.controllers]) {
-      if (!element.isConnected && (removed === element || removed.contains(element))) {
-        controller.destroy();
-        this.controllers.delete(element);
-      }
-    }
+    // Check tracked fields once per batch, not once per removed descendant.
+    if (!mutations.some((entry) => entry.type === 'attributes' || entry.removedNodes.length))
+      return;
+    if (this.pruneIneligible()) this.syncObserver();
   }
 
   private maybeAttach(element: HTMLElement): void {
     if (this.controllers.has(element)) return;
-    const kind = fieldKindFor(element, this.settings);
-    if (!kind) return;
-    const adapter =
-      kind === 'contenteditable'
-        ? new ContentEditableAdapter(element)
-        : new TextInputAdapter(element);
-    this.controllers.set(
-      element,
-      new FieldController(adapter, this.settings, this.tooltip, this.origin),
-    );
+    if (!fieldKindFor(element, this.settings)) return;
+    const adapter = isTextInput(element)
+      ? new TextInputAdapter(element)
+      : new ContentEditableAdapter(element);
+    this.controllers.set(element, new FieldController(adapter, this.settings, this.tooltip));
     this.syncObserver();
     requestCachedWarmup();
   }

@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Grammar Check SLM — Settings</title>
+    <link rel="stylesheet" href="ui.css" />
     <link rel="stylesheet" href="options.css" />
   </head>
   <body>
@@ -11,8 +12,8 @@
       <header class="header">
         <img class="logo" src="icons/icon48.png" alt="" />
         <div class="header-copy">
-          <h1>Grammar Check SLM</h1>
-          <p class="subtitle">Private, on-device grammar checking powered by a local SLM.</p>
+          <h1>Grammar Check settings</h1>
+          <p class="subtitle">Checks run on this device. Changes save automatically.</p>
         </div>
       </header>
 
@@ -20,7 +21,7 @@
 
       <section class="setup-card first-run-card" id="first-run-card" hidden>
         <div class="setup-eyebrow">First-time setup</div>
-        <h2>Download the private local model</h2>
+        <h2 id="first-run-title">Preparing your local model</h2>
         <p class="setup-copy" id="first-run-copy">
           Grammar Check SLM downloads its recommended model once and keeps it on this device for
           private, offline checks.
@@ -42,20 +43,20 @@
         >
           <div class="setup-progress-bar" id="first-run-bar"></div>
         </div>
-        <p class="hint">Keep this tab open until setup is complete.</p>
+        <p class="hint" id="first-run-hint">Keep this tab open until setup is complete.</p>
       </section>
 
       <main class="settings-layout">
         <div class="settings-column primary-settings">
           <section class="settings-section">
-            <h2>General</h2>
+            <h2>Grammar checking</h2>
             <div class="field row enable-row">
-              <label for="enabled">Enable grammar checking</label>
-              <input type="checkbox" id="enabled" class="switch" />
+              <label for="enabled">Check as I type on websites</label>
+              <input type="checkbox" id="enabled" class="switch" role="switch" />
             </div>
             <div class="field">
               <label for="backend">AI engine</label>
-              <select id="backend" class="select">
+              <select id="backend" class="select" aria-describedby="backend-desc">
                 <option value="auto">Automatic (use any ready engine)</option>
                 <option value="prompt">Chrome built-in AI (Gemini Nano)</option>
                 <option value="transformers">Local model (default)</option>
@@ -65,7 +66,7 @@
             <div class="field-grid">
               <div class="field" id="model-field">
                 <label for="model" id="model-label">Local model</label>
-                <select id="model" class="select"></select>
+                <select id="model" class="select" aria-describedby="model-desc"></select>
                 <p class="hint" id="model-desc"></p>
               </div>
               <div class="field" id="device-field">
@@ -87,6 +88,8 @@
                   type="text"
                   list="language-options"
                   placeholder="en-US"
+                  spellcheck="false"
+                  aria-describedby="language-hint language-error"
                 />
                 <datalist id="language-options">
                   <option value="en"></option>
@@ -96,14 +99,25 @@
                   <option value="es"></option>
                   <option value="fr"></option>
                   <option value="it"></option>
+                  <option value="ja"></option>
                   <option value="pt-BR"></option>
                 </datalist>
-                <p class="hint">BCP-47 language code.</p>
+                <p class="hint" id="language-hint">Language tag, e.g. en-US or fr.</p>
+                <p class="field-error" id="language-error" role="alert" hidden></p>
               </div>
               <div class="field">
                 <label for="minWords">Minimum words</label>
-                <input id="minWords" class="input" type="number" min="1" max="50" />
-                <p class="hint">Before a check starts.</p>
+                <input
+                  id="minWords"
+                  class="input"
+                  type="number"
+                  min="1"
+                  max="50"
+                  required
+                  aria-describedby="minWords-error"
+                />
+                <p class="hint">1–50 words before checking a field.</p>
+                <p class="field-error" id="minWords-error" role="alert" hidden></p>
               </div>
             </div>
             <div class="field range-field">
@@ -111,7 +125,14 @@
                 <span>Typing delay</span>
                 <span class="range-value"><span id="debounce-val"></span> ms</span>
               </label>
-              <input id="debounce" type="range" min="300" max="2500" step="100" />
+              <input
+                id="debounce"
+                type="range"
+                min="300"
+                max="2500"
+                step="100"
+                aria-label="Typing delay"
+              />
             </div>
           </section>
 
@@ -149,19 +170,23 @@
 
         <div class="settings-column secondary-settings">
           <section class="settings-section">
-            <h2>Fields</h2>
+            <h2>Writing fields</h2>
             <div class="field row">
               <label for="ce">Rich-text editors</label>
-              <input type="checkbox" id="ce" class="switch" />
+              <input type="checkbox" id="ce" class="switch" role="switch" />
             </div>
             <div class="field row">
               <label for="ti">Inputs and textareas</label>
-              <input type="checkbox" id="ti" class="switch" />
+              <input type="checkbox" id="ti" class="switch" role="switch" />
             </div>
+            <p class="hint">
+              Automatic checks skip passwords, verification codes and payment fields marked by the
+              site.
+            </p>
           </section>
 
           <section class="settings-section">
-            <h2>Sites</h2>
+            <h2>Site rules</h2>
             <div class="field">
               <label for="siteMode">Where to run</label>
               <select id="siteMode" class="select">
@@ -176,8 +201,11 @@
                 id="allowlist"
                 class="input"
                 rows="4"
+                spellcheck="false"
+                aria-describedby="site-hint allowlist-error"
                 placeholder="One origin per line, e.g. https://example.com"
               ></textarea>
+              <p class="field-error" id="allowlist-error" role="alert" hidden></p>
             </div>
             <div class="field" id="deny-wrap">
               <label for="denylist">Deny list</label>
@@ -185,9 +213,22 @@
                 id="denylist"
                 class="input"
                 rows="4"
+                spellcheck="false"
+                aria-describedby="site-hint denylist-error"
                 placeholder="One origin per line, e.g. https://example.com"
               ></textarea>
+              <p class="field-error" id="denylist-error" role="alert" hidden></p>
             </div>
+            <p class="hint" id="site-hint">
+              Toggle the current site from the toolbar. These rules only affect automatic checks.
+            </p>
+          </section>
+
+          <section class="settings-section shortcuts">
+            <h2>Keyboard shortcuts</h2>
+            <p>Check in the editor <kbd>Ctrl / ⌘ + Enter</kbd></p>
+            <p>Open a suggestion <kbd>Alt + Shift + G</kbd></p>
+            <p>Close a suggestion <kbd>Esc</kbd></p>
           </section>
         </div>
       </main>

@@ -37,4 +37,9 @@ describe('tokenize', () => {
       expect(text.slice(token.start, token.end)).toBe(token.text);
     }
   });
+
+  it('stops at the threshold without counting punctuation as words', () => {
+    expect(countWords('... Hello! How are you?', 'en', 2)).toBe(2);
+    expect(countWords('... Hello!', 'en', 2)).toBe(1);
+  });
 });

@@ -183,8 +183,7 @@ export function saveEditorDraft(update: EditorDraftUpdate): Promise<EditorDraftW
       order &&
       (order.revision > normalized.revision ||
         (order.revision === normalized.revision &&
-          order.sourceId === normalized.sourceId &&
-          order.sequence >= normalized.sequence))
+          (order.sourceId !== normalized.sourceId || order.sequence >= normalized.sequence)))
     ) {
       return { applied: false, revision: order.revision };
     }

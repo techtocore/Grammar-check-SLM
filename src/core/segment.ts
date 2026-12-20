@@ -1,119 +1,103 @@
 import type { Sentence } from './types';
 
-/**
- * Splits text into sentences with absolute offsets using the native
- * {@link Intl.Segmenter} (locale-aware, handles abbreviations/decimals far
- * better than a regex). Falls back to a simple punctuation split when the API
- * is unavailable.
- *
- * Leading/trailing whitespace is trimmed from each sentence while keeping the
- * offsets pointing at the real characters in the source.
- */
-export function segmentSentences(text: string, locale = 'en'): Sentence[] {
-  if (!text.trim()) return [];
+type Granularity = 'sentence' | 'word' | 'grapheme';
+const segmenters = new Map<Granularity, { locale: string; segmenter: Intl.Segmenter }>();
 
-  const sentences: Sentence[] = [];
-  const push = (raw: string, rawStart: number): void => {
-    const lead = raw.length - raw.trimStart().length;
-    const trimmed = raw.trim();
-    if (!trimmed) return;
-    const start = rawStart + lead;
-    sentences.push({ text: trimmed, start, end: start + trimmed.length });
-  };
-
-  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
-    let segmenter: Intl.Segmenter;
-    try {
-      segmenter = new Intl.Segmenter(locale.replaceAll('_', '-'), { granularity: 'sentence' });
-    } catch {
-      segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
-    }
-    for (const { segment, index } of segmenter.segment(text)) {
-      push(segment, index);
-    }
-    return sentences;
+/** Keep only the most recent locale per granularity, never the segmented text. */
+export function segmenterFor(locale: string, granularity: Granularity): Intl.Segmenter | null {
+  if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') return null;
+  const cached = segmenters.get(granularity);
+  if (cached?.locale === locale) return cached.segmenter;
+  let segmenter: Intl.Segmenter;
+  try {
+    segmenter = new Intl.Segmenter(locale.replaceAll('_', '-'), { granularity });
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    segmenter = new Intl.Segmenter('en', { granularity });
   }
-
-  // Fallback: split on sentence-final punctuation followed by whitespace/end.
-  const re = /[^.!?\n]+(?:[.!?]+|(?=\n|$))|[.!?]+/g;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(text)) !== null) {
-    if (match[0].length === 0) {
-      re.lastIndex++;
-      continue;
-    }
-    push(match[0], match.index);
-  }
-  return sentences;
+  segmenters.set(granularity, { locale, segmenter });
+  return segmenter;
 }
 
-/**
- * Splits an over-long sentence (e.g. run-on or unpunctuated pasted text) into
- * word-aligned chunks no longer than `maxLen`, preserving absolute offsets, so
- * the model can handle it instead of the whole segment being skipped.
- */
-export function splitLongSentence(sentence: Sentence, maxLen: number): Sentence[] {
+function trimmedSentence(raw: string, offset: number): Sentence | null {
+  const text = raw.trim();
+  if (!text) return null;
+  const start = offset + raw.length - raw.trimStart().length;
+  return { text, start, end: start + text.length };
+}
+
+function* sentences(text: string, locale: string, offset: number): Generator<Sentence> {
+  const segmenter = segmenterFor(locale, 'sentence');
+  if (segmenter) {
+    for (const { segment, index } of segmenter.segment(text)) {
+      const sentence = trimmedSentence(segment, offset + index);
+      if (sentence) yield sentence;
+    }
+    return;
+  }
+
+  for (const match of text.matchAll(/[^.!?\n]+[.!?]*|[.!?]+/g)) {
+    const sentence = trimmedSentence(match[0], offset + match.index);
+    if (sentence) yield sentence;
+  }
+}
+
+/** Trim sentence boundaries without losing the original UTF-16 offsets. */
+export function segmentSentences(text: string, locale = 'en'): Sentence[] {
+  return [...sentences(text, locale, 0)];
+}
+
+function* chunks(sentence: Sentence, maxLen: number): Generator<Sentence> {
   if (!Number.isInteger(maxLen) || maxLen < 1) {
     throw new RangeError('maxLen must be a positive integer');
   }
-  if (sentence.text.length <= maxLen) return [sentence];
-
-  const result: Sentence[] = [];
   const text = sentence.text;
-  const pushChunk = (startIdx: number, endIdx: number): void => {
-    const raw = text.slice(startIdx, endIdx);
-    const lead = raw.length - raw.trimStart().length;
-    const trimmed = raw.trim();
-    if (!trimmed) return;
-    const start = sentence.start + startIdx + lead;
-    result.push({ text: trimmed, start, end: start + trimmed.length });
-  };
-
-  const safeHardEnd = (start: number): number => {
-    const limit = Math.min(start + maxLen, text.length);
-    if (limit === text.length) return limit;
-
-    if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
-      const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-      let boundary = start;
-      for (const part of graphemes.segment(text.slice(start))) {
-        const candidate = start + part.index + part.segment.length;
-        if (candidate > limit) {
-          // A single extended grapheme may be longer than maxLen. Keep it
-          // intact even though that one chunk must exceed the nominal limit.
-          return boundary > start ? boundary : candidate;
-        }
-        boundary = candidate;
-      }
-      if (boundary > start) return boundary;
-    }
-
-    // A single grapheme can theoretically exceed a very small maxLen. Keep
-    // the UTF-16 pair intact where possible, then make forward progress.
-    const splitsSurrogatePair =
-      limit > start &&
-      /[\uD800-\uDBFF]/.test(text[limit - 1] ?? '') &&
-      /[\uDC00-\uDFFF]/.test(text[limit] ?? '');
-    if (!splitsSurrogatePair) return limit;
-    return limit - 1 > start ? limit - 1 : Math.min(limit + 1, text.length);
-  };
-
-  let chunkStart = 0;
-  while (chunkStart < text.length) {
-    while (/\s/.test(text[chunkStart] ?? '')) chunkStart++;
-    if (chunkStart >= text.length) break;
-
-    const limit = Math.min(chunkStart + maxLen, text.length);
-    let chunkEnd = limit;
-    if (limit < text.length) {
-      const window = text.slice(chunkStart, limit + 1);
-      const whitespace = [...window.matchAll(/\s+/g)].filter((match) => match.index > 0);
-      const lastWhitespace = whitespace.at(-1);
-      chunkEnd = lastWhitespace ? chunkStart + lastWhitespace.index : safeHardEnd(chunkStart);
-    }
-
-    pushChunk(chunkStart, chunkEnd);
-    chunkStart = chunkEnd;
+  if (text.length <= maxLen) {
+    yield sentence;
+    return;
   }
-  return result.length > 0 ? result : [sentence];
+
+  let graphemes: ReturnType<Intl.Segmenter['segment']> | undefined;
+  let start = 0;
+  while (start < text.length) {
+    while (start < text.length && /\s/.test(text[start]!)) start++;
+    if (start === text.length) return;
+    const limit = Math.min(start + maxLen, text.length);
+    let end = limit;
+    if (limit < text.length) {
+      while (end > start && !/\s/.test(text[end]!)) end--;
+      if (end === start) {
+        // Ask only about the split point. Never re-segment the entire remaining suffix.
+        graphemes ??= segmenterFor('en', 'grapheme')?.segment(text);
+        const part = graphemes?.containing(limit);
+        if (part) {
+          end = part.index > start ? part.index : part.index + part.segment.length;
+        } else {
+          const pair =
+            /[\uD800-\uDBFF]/.test(text[limit - 1]!) && /[\uDC00-\uDFFF]/.test(text[limit]!);
+          end = pair ? (maxLen === 1 ? limit + 1 : limit - 1) : limit;
+        }
+      }
+    }
+    const chunk = trimmedSentence(text.slice(start, end), sentence.start + start);
+    if (chunk) yield chunk;
+    start = end;
+  }
+}
+
+/** Prefer word boundaries; a single oversized grapheme stays intact. */
+export function splitLongSentence(sentence: Sentence, maxLen: number): Sentence[] {
+  return [...chunks(sentence, maxLen)];
+}
+
+/** A bounded pass can stop iterating without allocating all later sentences and chunks. */
+export function* sentenceChunks(
+  text: string,
+  locale: string,
+  maxLen: number,
+  offset: number,
+): Generator<Sentence> {
+  for (const sentence of sentences(text.slice(offset), locale, offset)) {
+    yield* chunks(sentence, maxLen);
+  }
 }

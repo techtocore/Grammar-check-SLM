@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Grammar Check SLM</title>
+    <link rel="stylesheet" href="ui.css" />
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
@@ -26,6 +27,7 @@
             type="button"
             title="Open full-page editor"
             aria-label="Open full-page editor"
+            disabled
           >
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M8 3H3v5M16 3h5v5M3 16v5h5M21 16v5h-5" />
@@ -38,12 +40,16 @@
             title="Settings"
             aria-label="Settings"
           >
-            ⚙
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 7h5m4 0h7M4 17h9m4 0h3" />
+              <circle cx="11" cy="7" r="2.5" />
+              <circle cx="15" cy="17" r="2.5" />
+            </svg>
           </button>
         </div>
       </header>
 
-      <nav class="tabs" role="tablist">
+      <nav class="tabs" role="tablist" aria-label="Grammar Check">
         <button
           class="tab active"
           id="tab-editor"
@@ -73,55 +79,81 @@
       <!-- ===== Editor ===== -->
       <section class="panel" id="panel-editor" role="tabpanel" aria-labelledby="tab-editor">
         <div class="editor">
-          <div class="editor-heading">
-            <label for="editor-input">Text to check</label>
-            <div class="editor-meta">
-              <span
-                id="editor-save-status"
-                title="Drafts are stored only on this device."
-                aria-live="polite"
-                >Autosaves</span
-              >
-              <span class="editor-meta-separator" aria-hidden="true">·</span>
-              <span id="editor-count">0 characters</span>
-            </div>
-          </div>
-          <textarea
-            id="editor-input"
-            class="editor-input"
-            placeholder="Type or paste text to check"
-            spellcheck="false"
-            autocomplete="off"
-          ></textarea>
-
-          <div class="editor-bar">
-            <span class="editor-hint" id="editor-hint" role="status" aria-live="polite"></span>
-            <div class="editor-buttons">
-              <button class="btn ghost" id="editor-clear" type="button" disabled>Clear</button>
-              <button
-                class="btn primary"
-                id="editor-correct"
-                type="button"
-                aria-keyshortcuts="Control+Enter Meta+Enter"
-                title="Correct now (Ctrl+Enter)"
-                disabled
-              >
-                Correct
-              </button>
-            </div>
-          </div>
-
-          <div class="result" id="editor-result" hidden>
-            <div class="result-head">
-              <span class="result-count" id="result-count" role="status" aria-live="polite"></span>
-              <div class="result-actions">
-                <button class="btn ghost small" id="editor-use" type="button" hidden>
-                  Use result
-                </button>
-                <button class="btn primary small" id="editor-copy" type="button">Copy</button>
+          <div class="editor-compose">
+            <div class="editor-heading">
+              <label for="editor-input" id="editor-label">Text to check</label>
+              <div class="editor-meta">
+                <span
+                  id="editor-save-status"
+                  title="Drafts are stored only on this device."
+                  aria-live="polite"
+                  >Autosaves</span
+                >
+                <span class="editor-meta-separator" aria-hidden="true">·</span>
+                <span id="editor-count">0 characters</span>
               </div>
             </div>
-            <div class="result-body" id="result-body"></div>
+            <textarea
+              id="editor-input"
+              class="editor-input"
+              placeholder="Type or paste text here. Checking starts when you pause."
+              dir="auto"
+              aria-describedby="editor-hint"
+              spellcheck="false"
+              autocomplete="off"
+            ></textarea>
+
+            <div class="editor-bar">
+              <span class="editor-hint" id="editor-hint" role="status" aria-live="polite"
+                >Ctrl+Enter to check</span
+              >
+              <div class="editor-buttons">
+                <button class="btn ghost" id="editor-clear" type="button" disabled>Clear</button>
+                <button
+                  class="btn primary"
+                  id="editor-correct"
+                  type="button"
+                  aria-keyshortcuts="Control+Enter Meta+Enter"
+                  title="Check now (Ctrl+Enter)"
+                  disabled
+                >
+                  Check now
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <section class="result" id="editor-result" aria-label="Correction result" hidden>
+            <div class="result-head">
+              <span class="result-count" id="result-count" role="status" aria-live="polite"></span>
+              <label class="changes-toggle" id="changes-toggle">
+                <input type="checkbox" id="show-changes" checked aria-controls="result-body" />
+                Show changes
+              </label>
+            </div>
+            <div
+              class="result-body"
+              id="result-body"
+              dir="auto"
+              tabindex="0"
+              role="region"
+              aria-label="Corrected text"
+            ></div>
+            <div class="result-actions">
+              <button class="btn ghost small" id="editor-use" type="button" hidden>
+                Use result
+              </button>
+              <button class="btn primary small" id="editor-copy" type="button" aria-live="polite">
+                Copy text
+              </button>
+            </div>
+          </section>
+          <div class="result-empty" aria-hidden="true">
+            <svg viewBox="0 0 40 40" fill="none">
+              <path d="M8 10h21M8 18h16M8 26h9m5 1 4 4 8-10" />
+            </svg>
+            <strong>Your corrections will appear here</strong>
+            <span>Review each change or copy the corrected text.</span>
           </div>
         </div>
       </section>
@@ -158,12 +190,12 @@
 
         <div class="card controls">
           <label class="row">
-            <span>Enabled everywhere</span>
-            <input type="checkbox" id="toggle-enabled" class="switch" />
+            <span>Check as I type on websites</span>
+            <input type="checkbox" id="toggle-enabled" class="switch" role="switch" />
           </label>
           <label class="row">
             <span id="site-label" class="ellipsis">This site</span>
-            <input type="checkbox" id="toggle-site" class="switch" />
+            <input type="checkbox" id="toggle-site" class="switch" role="switch" />
           </label>
 
           <div class="engine">
@@ -197,7 +229,7 @@
         </div>
 
         <footer class="footer">
-          <button class="link-btn" id="open-options-2" type="button">⚙ All settings</button>
+          <button class="link-btn" id="open-options-2" type="button">All settings</button>
           <a
             class="link-btn"
             href="https://github.com/techtocore/Grammar-check-SLM"

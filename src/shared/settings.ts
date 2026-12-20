@@ -67,6 +67,7 @@ export const DEFAULT_SETTINGS: Settings = {
 };
 
 const STORAGE_KEY = 'settings';
+export const MAX_SITE_ORIGINS = 500;
 const BACKENDS = new Set<Backend>(['auto', 'prompt', 'transformers']);
 const DEVICES = new Set<DevicePreference>(['auto', 'webgpu', 'wasm']);
 const SITE_MODES = new Set<SiteMode>(['all', 'allowlist', 'denylist']);
@@ -86,14 +87,15 @@ function boundedInteger(value: unknown, fallback: number, min: number, max: numb
     : fallback;
 }
 
-function languageTag(value: unknown, fallback: string): string {
-  if (typeof value !== 'string') return fallback;
+export function languageTag(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
   const candidate = value.trim().replaceAll('_', '-');
-  if (!candidate || candidate.length > 100) return fallback;
+  if (!candidate || candidate.length > 100) return undefined;
   try {
-    return Intl.getCanonicalLocales(candidate)[0] ?? fallback;
-  } catch {
-    return fallback;
+    return Intl.getCanonicalLocales(candidate)[0];
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return undefined;
   }
 }
 
@@ -103,24 +105,40 @@ function originList(value: unknown, fallback: readonly string[]): string[] {
     .filter((entry): entry is string => typeof entry === 'string')
     .map(originOf)
     .filter((origin): origin is string => origin !== null);
-  return [...new Set(origins)].slice(0, 500);
+  return [...new Set(origins)].slice(0, MAX_SITE_ORIGINS);
+}
+
+/** Do not silently drop a mistyped site restriction when saving from Settings. */
+export function parseSiteList(text: string): string[] {
+  const origins = new Set<string>();
+  for (const [index, line] of text.split('\n').entries()) {
+    if (!line.trim()) continue;
+    const origin = originOf(line.trim());
+    if (!origin)
+      throw new Error(`Line ${index + 1}: enter a URL such as https://example.com or file://.`);
+    origins.add(origin);
+    if (origins.size > MAX_SITE_ORIGINS)
+      throw new Error(`Keep the list to ${MAX_SITE_ORIGINS} sites or fewer.`);
+  }
+  return [...origins];
 }
 
 /** Validates untrusted persisted settings or a partial update against a known base. */
 export function normalizeSettings(value: unknown, base: Settings = DEFAULT_SETTINGS): Settings {
   const input = isRecord(value) ? value : {};
+  const device = enumValue(input.device, DEVICES, base.device);
+  const model =
+    typeof input.model === 'string' && (input.model === AUTO_MODEL || getPreset(input.model))
+      ? input.model
+      : base.model;
   return {
     enabled: typeof input.enabled === 'boolean' ? input.enabled : base.enabled,
     backend: enumValue(input.backend, BACKENDS, base.backend),
-    model:
-      typeof input.model === 'string' &&
-      (input.model === AUTO_MODEL || getPreset(input.model) !== undefined)
-        ? input.model
-        : base.model,
-    device: enumValue(input.device, DEVICES, base.device),
+    model: device === 'wasm' && getPreset(model)?.requiresWebGPU ? AUTO_MODEL : model,
+    device,
     debounceMs: boundedInteger(input.debounceMs, base.debounceMs, 300, 2500),
     minWords: boundedInteger(input.minWords, base.minWords, 1, 50),
-    language: languageTag(input.language, base.language),
+    language: languageTag(input.language) ?? base.language,
     siteMode: enumValue(input.siteMode, SITE_MODES, base.siteMode),
     allowlist: originList(input.allowlist, base.allowlist),
     denylist: originList(input.denylist, base.denylist),
@@ -155,6 +173,12 @@ export async function loadSettings(): Promise<Settings> {
 export function saveSettings(patch: Partial<Settings>): Promise<Settings> {
   const operation = saveQueue.then(async () => {
     const current = await readStoredSettings();
+    if (
+      (patch.allowlist?.length ?? 0) > MAX_SITE_ORIGINS ||
+      (patch.denylist?.length ?? 0) > MAX_SITE_ORIGINS
+    ) {
+      throw new Error(`Each site list supports at most ${MAX_SITE_ORIGINS} origins.`);
+    }
     const next = normalizeSettings(patch, current);
     await chrome.storage.local.set({ [STORAGE_KEY]: next });
     return next;

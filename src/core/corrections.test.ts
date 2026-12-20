@@ -265,10 +265,25 @@ describe('assembleCorrections', () => {
     const sentences = segmentSentences(text);
     expect(assembleCorrections(text, sentences, [])).toEqual([]);
   });
+
+  it('does not apply an old sentence projection to a different field snapshot', () => {
+    const old = segmentSentences('I has a cat.');
+    expect(assembleCorrections('I own a dog.', old, ['I have a cat.'])).toEqual([]);
+  });
+
+  it('normalizes similarity against the entire sentence, not just the changed part', () => {
+    const text = 'The cat are sleeping near the window.';
+    const candidate = 'The cat is sleeping near the window.';
+    const similarity = 1 - 3 / text.length;
+    const check = (minCharacterSimilarity: number) =>
+      assembleCorrections(text, segmentSentences(text), [candidate], { minCharacterSimilarity });
+    expect(applyCorrections(text, check(similarity))).toBe(candidate);
+    expect(check(similarity + 0.001)).toEqual([]);
+  });
 });
 
 describe('applyCorrections', () => {
-  it('applies multiple corrections right-to-left correctly', () => {
+  it('applies multiple corrections without shifting later offsets', () => {
     const text = 'i has a cats';
     const corrections = [
       { start: 0, end: 1, original: 'i', suggestion: 'I', kind: 'replace' as const },
@@ -276,6 +291,16 @@ describe('applyCorrections', () => {
       { start: 8, end: 12, original: 'cats', suggestion: 'cat', kind: 'replace' as const },
     ];
     expect(applyCorrections(text, corrections)).toBe('I have a cat');
+  });
+
+  it('handles out-of-order replacements and insertions at the same boundary', () => {
+    expect(
+      applyCorrections('bad cat', [
+        { start: 4, end: 7, original: 'cat', suggestion: 'dog', kind: 'replace' },
+        { start: 0, end: 3, original: 'bad', suggestion: 'good', kind: 'replace' },
+        { start: 4, end: 4, original: '', suggestion: 'little ', kind: 'insert' },
+      ]),
+    ).toBe('good little dog');
   });
 
   it('applyCorrection applies a single edit', () => {

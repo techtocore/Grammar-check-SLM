@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { segmentSentences, splitLongSentence } from './segment';
+import { segmentSentences, sentenceChunks, splitLongSentence } from './segment';
 
 describe('segmentSentences', () => {
   it('returns an empty array for blank input', () => {
@@ -112,5 +112,12 @@ describe('splitLongSentence', () => {
     expect(chunks.every((chunk) => !/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(chunk.text))).toBe(
       true,
     );
+  });
+
+  it('resumes a mixed Unicode run-on at exact document offsets', () => {
+    const text = 'Skip.\n   e\u0301👩‍💻x\n  Next.';
+    const chunks = [...sentenceChunks(text, 'en', 3, 5)];
+    expect(chunks.map((part) => part.text)).toEqual(['e\u0301', '👩‍💻', 'x', 'Nex', 't.']);
+    for (const part of chunks) expect(text.slice(part.start, part.end)).toBe(part.text);
   });
 });

@@ -33,11 +33,11 @@ export function lastGrammarActivity(): Promise<number | null> {
 export function recordGrammarActivity(now = Date.now()): Promise<void> {
   const operation = queue.then(async () => {
     const previous = await readUsage();
-    if (previous !== null && now - previous < WRITE_INTERVAL_MS) return;
-    lastKnownUse = now;
+    if (previous !== null && now >= previous && now - previous < WRITE_INTERVAL_MS) return;
     await chrome.storage.local.set({
       [STORAGE_KEY]: { lastUsedAt: now } satisfies RunnerUsage,
     });
+    lastKnownUse = now;
   });
   queue = operation.catch(() => undefined);
   return operation;

@@ -4,129 +4,143 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Grammar Check SLM — Demo</title>
+    <link rel="stylesheet" href="public/ui.css" />
     <style>
-      :root {
-        color-scheme: light dark;
+      main {
+        width: min(100%, 760px);
+        margin: auto;
+        padding: clamp(16px, 4vw, 40px) 16px;
       }
-      body {
-        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
-        background: #f5f6fa;
-        color: #1f2937;
-        margin: 0;
-        padding: 40px 16px;
-        line-height: 1.5;
-      }
-      .container {
-        max-width: 720px;
-        margin: 0 auto;
+      header,
+      .field-heading {
+        display: flex;
+        align-items: center;
+        gap: 12px;
       }
       h1 {
-        font-size: 24px;
+        font-size: 23px;
       }
-      .card {
-        background: #fff;
-        border-radius: 14px;
-        padding: 20px;
-        margin-bottom: 22px;
-        box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
-      }
-      label {
-        display: block;
-        font-weight: 600;
-        margin-bottom: 8px;
-      }
-      .editable,
-      textarea,
-      input[type='text'] {
-        width: 100%;
-        min-height: 120px;
-        border: 1px solid #d1d5db;
-        border-radius: 10px;
-        padding: 12px 14px;
-        font-size: 16px;
-        font-family: inherit;
-        background: #fff;
-        color: inherit;
-        box-sizing: border-box;
-        outline: none;
-      }
-      input[type='text'] {
-        min-height: 0;
-      }
-      .editable:focus,
-      textarea:focus,
-      input:focus {
-        border-color: #6366f1;
-      }
-      .hint {
-        color: #6b7280;
-        font-size: 14px;
+      p {
+        color: var(--muted);
         margin-top: 8px;
       }
-      code {
-        background: rgba(99, 102, 241, 0.12);
-        padding: 1px 6px;
-        border-radius: 4px;
+      .field-heading {
+        justify-content: space-between;
+        flex-wrap: wrap;
+        margin-bottom: 10px;
+        font-weight: 650;
       }
-      @media (prefers-color-scheme: dark) {
-        body {
-          background: #14161c;
-          color: #e5e7eb;
-        }
-        .card {
-          background: #1f2430;
-          box-shadow: none;
-        }
-        .editable,
-        textarea,
-        input[type='text'] {
-          background: #14161c;
-          color: #e5e7eb;
-          border-color: rgba(255, 255, 255, 0.15);
-        }
+      section {
+        margin-top: 18px;
+        padding: clamp(14px, 3vw, 20px);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        background: var(--surface);
+        box-shadow: var(--shadow);
+      }
+      .input {
+        display: block;
+        padding: 12px;
+        font-size: 16px;
+        line-height: 1.5;
+        background: var(--canvas);
+      }
+      textarea,
+      [contenteditable] {
+        min-height: 120px;
+        resize: vertical;
+        overflow: auto;
+      }
+      button {
+        background: var(--accent-soft);
+        color: var(--accent);
+        padding: 5px 10px;
+        font-size: 13px;
+      }
+      button:hover {
+        background: var(--hover);
+      }
+      .hint {
+        font-size: 13px;
+      }
+      #file-warning {
+        color: var(--warning);
       }
     </style>
   </head>
   <body>
-    <div class="container">
-      <h1>Grammar Check SLM — Demo</h1>
-      <p class="hint">
-        Load the built extension, then type or edit the fields below. Corrections appear as wavy
-        underlines shortly after you stop typing. Hover a correction to see the suggestion, then
-        <strong>Replace</strong> or <strong>Dismiss</strong> it.
+    <main>
+      <header>
+        <img src="public/icons/icon48.png" alt="" width="44" height="44" class="logo" />
+        <h1>Grammar Check SLM — Demo</h1>
+      </header>
+      <p>
+        Load the extension and finish setup, then focus a field below. Hover or tap an underline, or
+        press <strong>Alt+Shift+G</strong> to review the first visible suggestion. Choose
+        <strong>Replace</strong> or <strong>Dismiss</strong>. Press <strong>Esc</strong> to go back.
+      </p>
+      <p id="file-warning" hidden>
+        Chrome blocks extensions on local files by default. Allow file access on the extension's
+        details page, or serve this demo over HTTP.
       </p>
 
-      <div class="card">
-        <label for="rich">Rich text (<code>contenteditable</code>)</label>
-        <div class="editable" id="rich" contenteditable="true">
-          she dont like when the weather are cold, and me and him was planing to went their
-          yesterday.
+      <section>
+        <div class="field-heading" id="rich-label">Rich text</div>
+        <div
+          class="input"
+          id="rich"
+          contenteditable="true"
+          role="textbox"
+          aria-multiline="true"
+          aria-labelledby="rich-label"
+          spellcheck="false"
+        >
+          She <strong>go</strong> to school every day. Her friends <em>likes</em> the new teacher.
         </div>
-        <p class="hint">Great for testing Gmail-style editors.</p>
-      </div>
+        <p class="hint">
+          Try a replacement inside the bold or italic text. The surrounding formatting should stay
+          intact.
+        </p>
+      </section>
 
-      <div class="card">
-        <label for="area">Textarea</label>
-        <textarea id="area">
-Their going too the beach later, but its to far and we wasnt sure if its worth it.</textarea>
-        <p class="hint">Highlights are drawn with a positioned overlay mirror.</p>
-      </div>
+      <section>
+        <div class="field-heading">
+          <label for="area">Textarea</label>
+          <button id="scroll-example" type="button" aria-controls="area">
+            Try a scrolling example
+          </button>
+        </div>
+        <textarea id="area" class="input" rows="4" spellcheck="false">
+Their going to the beach later, but we wasn't sure about the weather.</textarea>
+        <p class="hint">Scroll or resize the field. The underlines should stay inside it.</p>
+      </section>
 
-      <div class="card">
-        <label for="line">Single-line input</label>
-        <input type="text" id="line" value="i has recieved you're message yesteday" />
-      </div>
-
-      <p class="hint" id="file-warning" style="color: #b45309" hidden>
-        ⚠️ Opened as a <code>file://</code> page? Chrome blocks extensions on local files by default
-        — enable <strong>“Allow access to file URLs”</strong> on the extension's details page, or
-        serve this file over HTTP.
-      </p>
-    </div>
+      <section>
+        <div class="field-heading"><label for="line">Single-line input</label></div>
+        <input class="input" id="line" type="text" value="How is you doing?" spellcheck="false" />
+        <p class="hint">The suggestion should correct the question, not answer it.</p>
+      </section>
+    </main>
     <script>
-      if (location.protocol === 'file:') {
-        document.getElementById('file-warning')?.removeAttribute('hidden');
-      }
+      document.getElementById('file-warning').hidden = location.protocol !== 'file:';
+      const area = document.getElementById('area');
+      const example = document.getElementById('scroll-example');
+      let previous = null;
+      example.addEventListener('click', () => {
+        if (previous === null) {
+          previous = area.value;
+          area.value = Array(12).fill('She go to school every day.').join('\n');
+          example.textContent = 'Restore previous text';
+        } else {
+          area.value = previous;
+          previous = null;
+          example.textContent = 'Try a scrolling example';
+        }
+        area.focus();
+        area.setSelectionRange(0, 0);
+        area.scrollTop = 0;
+        area.dispatchEvent(new Event('input', { bubbles: true }));
+      });
     </script>
   </body>
 </html>

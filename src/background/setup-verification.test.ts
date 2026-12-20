@@ -36,6 +36,15 @@ describe('setup verification', () => {
     );
   });
 
+  it('does not pass a model that changes the probe without repairing its verb', () => {
+    expect(() =>
+      assertSetupVerified(
+        result([{ start: 0, end: 3, original: 'She', suggestion: 'He', kind: 'replace' }]),
+        READY,
+      ),
+    ).toThrow('did not correct');
+  });
+
   it('rejects a runner that did not become ready', () => {
     expect(() =>
       assertSetupVerified(

@@ -67,6 +67,28 @@ describe('ContentEditableAdapter.applyEdit', () => {
     adapter.destroy();
   });
 
+  it.each(['edited', 'locked', 'detached'])(
+    'stops a fallback edit when beforeinput leaves the host %s',
+    (state) => {
+      const root = document.createElement('div');
+      root.setAttribute('contenteditable', 'true');
+      root.textContent = 'She go home.';
+      document.body.append(root);
+      const adapter = new ContentEditableAdapter(root);
+      const onInput = vi.fn();
+      root.addEventListener('input', onInput);
+      root.addEventListener('beforeinput', () => {
+        if (state === 'edited') root.textContent = 'A new message.';
+        if (state === 'locked') root.setAttribute('contenteditable', 'false');
+        if (state === 'detached') root.remove();
+      });
+      expect(adapter.applyEdit(4, 6, 'go', 'goes')).toBe(false);
+      expect(root.textContent).toBe(state === 'edited' ? 'A new message.' : 'She go home.');
+      expect(onInput).not.toHaveBeenCalled();
+      adapter.destroy();
+    },
+  );
+
   it('uses the browser editing pipeline for a WhatsApp Lexical editor', () => {
     const root = document.createElement('div');
     root.setAttribute('contenteditable', 'true');

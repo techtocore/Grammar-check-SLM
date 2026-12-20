@@ -26,14 +26,17 @@
 }
 
 .gcslm-tooltip {
+  box-sizing: border-box;
   position: fixed;
   z-index: 2147483647;
-  max-width: min(320px, calc(100vw - 24px));
-  padding: 10px 12px;
+  max-width: min(340px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  padding: 12px 14px;
   border-radius: 12px;
   background: #ffffff;
-  color: #1f2937;
-  border: 1px solid rgba(0, 0, 0, 0.08);
+  color: #142e31;
+  border: 1px solid #d9e4e4;
   box-shadow:
     0 10px 30px rgba(0, 0, 0, 0.18),
     0 2px 8px rgba(0, 0, 0, 0.08);
@@ -48,7 +51,7 @@
   font-weight: 600;
   letter-spacing: 0.02em;
   text-transform: uppercase;
-  color: #6b7280;
+  color: #53696c;
   margin-bottom: 6px;
 }
 
@@ -58,7 +61,8 @@
   align-items: center;
   gap: 6px;
   margin-bottom: 10px;
-  word-break: break-word;
+  overflow-wrap: anywhere;
+  font-size: 14px;
 }
 
 .gcslm-del {
@@ -79,6 +83,7 @@
 .gcslm-tooltip-actions {
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .gcslm-btn {
@@ -96,47 +101,59 @@
 }
 
 .gcslm-btn:hover {
-  filter: brightness(0.96);
+  filter: brightness(0.92);
+}
+
+.gcslm-btn:focus-visible,
+.gcslm-toast-btn:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -4px;
 }
 
 .gcslm-btn-accept {
-  background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
+  background: #086961;
   color: #ffffff;
 }
 
 .gcslm-btn-ignore {
-  background: #f3f4f6;
-  color: #374151;
+  background: #eff4f4;
+  color: #142e31;
 }
 
 @media (prefers-color-scheme: dark) {
   .gcslm-tooltip {
-    background: #1f2430;
-    color: #e5e7eb;
+    background: #192428;
+    color: #eff7f6;
     border-color: rgba(255, 255, 255, 0.1);
   }
 
   .gcslm-tooltip-label {
-    color: #9ca3af;
+    color: #afc3c5;
   }
 
   .gcslm-del {
-    color: #f87171;
+    color: #ff9ba3;
   }
 
   .gcslm-ins {
-    color: #34d399;
+    color: #74dfac;
+  }
+
+  .gcslm-btn-accept {
+    background: #6ad8c5;
+    color: #092c28;
   }
 
   .gcslm-btn-ignore {
-    background: #374151;
-    color: #e5e7eb;
+    background: #2b3d42;
+    color: #eff7f6;
   }
 }
 
 /* ---- Selection-correction toast ---- */
 
 .gcslm-toast {
+  box-sizing: border-box;
   position: fixed;
   left: 50%;
   bottom: 24px;
@@ -148,7 +165,7 @@
   max-width: min(440px, 92vw);
   padding: 10px 14px;
   border-radius: 12px;
-  background: #1f2430;
+  background: #192428;
   color: #f3f4f6;
   border: 1px solid rgba(255, 255, 255, 0.1);
   box-shadow: 0 12px 34px rgba(0, 0, 0, 0.32);
@@ -168,9 +185,9 @@
 }
 
 .gcslm-toast-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  max-height: 35vh;
+  overflow: auto;
 }
 
 .gcslm-toast-spinner {
@@ -199,10 +216,28 @@
   cursor: pointer;
   font-family: inherit;
   flex-shrink: 0;
-  background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
-  color: #fff;
+  background: #6ad8c5;
+  color: #092c28;
 }
 
 .gcslm-toast-btn:hover {
   filter: brightness(1.05);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gcslm-btn,
+  .gcslm-toast,
+  .gcslm-toast-spinner {
+    animation: none;
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .gcslm-btn,
+  .gcslm-toast-btn,
+  .gcslm-tooltip,
+  .gcslm-toast {
+    border: 1px solid ButtonText;
+  }
 }

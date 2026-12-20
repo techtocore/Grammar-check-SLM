@@ -1,4 +1,5 @@
 import {
+  DEVICE_LABEL,
   isDownloadProgress,
   isOffscreenSender,
   isStatusBroadcast,
@@ -6,7 +7,13 @@ import {
   type ModelInfo,
   type ModelStatus,
 } from '../shared/messages';
-import { onSettingsChanged, runnerSettingsKey, type Settings } from '../shared/settings';
+import {
+  languageTag,
+  onSettingsChanged,
+  parseSiteList,
+  runnerSettingsKey,
+  type Settings,
+} from '../shared/settings';
 import { AUTO_MODEL, getPreset, MODEL_PRESETS } from '../shared/models';
 import { promptApiLanguageOptions } from '../shared/prompt-language';
 import { progressPercentage } from '../shared/progress';
@@ -38,6 +45,12 @@ let modelRefreshGeneration = 0;
 let lastPropagatedSetupTarget: string | null = null;
 let setupVerificationInFlight = false;
 let setupVerificationError: string | null = null;
+let catalogueError: string | null = null;
+let aiCheckGeneration = 0;
+const progressViews = new Map<
+  string,
+  { wrap: HTMLElement; bar: HTMLElement; label: HTMLElement }
+>();
 const downloads = new Map<
   string,
   { progress: number; state: 'downloading' | 'error'; error?: string }
@@ -51,13 +64,6 @@ function showPageError(context: string, error: unknown): void {
   const alert = el('page-error');
   alert.textContent = `${context} ${errorMessage(error)}`;
   alert.hidden = false;
-}
-
-function parseList(text: string): string[] {
-  return text
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean);
 }
 
 function flashSaved(): void {
@@ -76,6 +82,7 @@ async function save(patch: Partial<Settings>): Promise<void> {
     setupChangeInFlight++;
     setupTargetRevision++;
     firstRunComplete = false;
+    setupVerificationError = null;
     lastPropagatedSetupTarget = null;
     if ('model' in patch) firstRunModelId = null;
   }
@@ -91,14 +98,23 @@ async function save(patch: Partial<Settings>): Promise<void> {
       patch,
     });
     if (!next) throw new Error('The extension did not return updated settings.');
-    if (settingsGeneration === settingsChangeGeneration) settings = next;
+    if (settingsGeneration === settingsChangeGeneration) {
+      const languageChanged = next.language !== settings?.language;
+      settings = next;
+      if (languageChanged) initBuiltinAi();
+    }
   } finally {
     if (changesSetupTarget) setupChangeInFlight--;
   }
 
   flashSaved();
   render();
-  if ('model' in patch || 'backend' in patch || 'device' in patch) {
+  if (
+    'model' in patch ||
+    'backend' in patch ||
+    'device' in patch ||
+    (firstRunVisible && 'enabled' in patch)
+  ) {
     try {
       await refreshModels();
     } catch (error) {
@@ -118,7 +134,9 @@ async function save(patch: Partial<Settings>): Promise<void> {
 }
 
 function saveFromUi(patch: Partial<Settings>): void {
+  el('page-error').hidden = true;
   void save(patch).catch((error: unknown) => {
+    render();
     showPageError('Could not save Settings.', error);
     if (firstRunVisible) {
       void refreshModels().catch((refreshError: unknown) =>
@@ -143,14 +161,21 @@ function renderModelStatus(): void {
   const container = el('model-status');
   container.replaceChildren();
   const status = activeStatus;
-  if (!status || status.state === 'idle' || status.state === 'disabled') return;
+  if (
+    !status ||
+    status.state === 'idle' ||
+    status.state === 'disabled' ||
+    settings?.backend === 'prompt' ||
+    status.device === 'built-in'
+  )
+    return;
 
   const badge = document.createElement('span');
   badge.className = `status-pill ${status.state}`;
   if (status.state === 'loading') badge.textContent = `Loading… ${status.progress}%`;
   else if (status.state === 'ready')
     badge.textContent =
-      status.device === 'built-in' ? 'Ready · Chrome AI' : `Ready · ${status.device.toUpperCase()}`;
+      status.device === 'unknown' ? 'Ready' : `Ready · ${DEVICE_LABEL[status.device]}`;
   else badge.textContent = 'Load failed';
   container.append(badge);
 
@@ -165,17 +190,37 @@ function renderModelStatus(): void {
           .catch((error: unknown) => showPageError('Could not retry the model load.', error));
       }),
     );
-    if (status.error) {
+    if (status.message || status.error) {
       const detail = document.createElement('div');
       detail.className = 'model-error';
-      detail.textContent = status.error;
+      detail.textContent = status.message ?? status.error ?? '';
       container.append(detail);
     }
   }
 }
 
+function paintProgress(modelId: string, progress: number): void {
+  const view = progressViews.get(modelId);
+  if (!view) return;
+  view.bar.style.width = `${progress}%`;
+  view.wrap.setAttribute('aria-valuenow', String(progress));
+  view.label.textContent = `${progress}%`;
+}
+
+function updateProgress(modelId: string, progress: number): void {
+  downloads.set(modelId, { state: 'downloading', progress });
+  if (!progressViews.has(modelId)) {
+    renderModels();
+    return;
+  }
+  // Progress should not rebuild the other rows or steal keyboard focus.
+  paintProgress(modelId, progress);
+  renderFirstRunSetup();
+}
+
 function renderModels(): void {
   const list = el('models-list');
+  progressViews.clear();
   list.replaceChildren();
 
   for (const model of models) {
@@ -190,7 +235,7 @@ function renderModels(): void {
     if (model.active) {
       const activeBadge = document.createElement('span');
       activeBadge.className = 'badge active';
-      activeBadge.textContent = 'Active';
+      activeBadge.textContent = settings?.backend === 'auto' ? 'Fallback' : 'Selected';
       title.append(activeBadge);
     }
     if (model.cached) {
@@ -205,7 +250,7 @@ function renderModels(): void {
       updateBadge.textContent = 'Update available';
       title.append(updateBadge);
     }
-    if (model.partial) {
+    if (model.partial && downloads.get(model.modelId)?.state !== 'downloading') {
       const partialBadge = document.createElement('span');
       partialBadge.className = 'badge partial';
       partialBadge.textContent = 'Partial download';
@@ -213,9 +258,7 @@ function renderModels(): void {
     }
     const desc = document.createElement('div');
     desc.className = 'model-desc';
-    desc.textContent = `${model.description} · ~${model.approxDownloadMB} MB${
-      model.requiresWebGPU ? ' · WebGPU required' : ''
-    }`;
+    desc.textContent = `${model.description} About ${model.approxDownloadMB} MB.`;
     info.append(title, desc);
 
     const actions = document.createElement('div');
@@ -229,17 +272,31 @@ function renderModels(): void {
       wrap.setAttribute('aria-label', `${model.label} download progress`);
       wrap.setAttribute('aria-valuemin', '0');
       wrap.setAttribute('aria-valuemax', '100');
-      wrap.setAttribute('aria-valuenow', String(dl.progress));
       const bar = document.createElement('div');
       bar.className = 'mini-bar';
-      bar.style.width = `${dl.progress}%`;
+      const label = document.createElement('span');
+      label.className = 'download-percent';
       wrap.append(bar);
-      actions.append(wrap);
+      progressViews.set(model.modelId, { wrap, bar, label });
+      paintProgress(model.modelId, dl.progress);
+      actions.append(wrap, label);
     } else {
-      if (!model.active) {
-        actions.append(button('Use', 'use', () => saveFromUi({ model: model.id })));
+      if (!model.compatible) {
+        desc.textContent =
+          settings?.device === 'wasm'
+            ? 'Requires WebGPU. Change acceleration from WASM to use this model.'
+            : 'WebGPU is not available on this device.';
+      } else if (!model.active) {
+        actions.append(
+          button('Use', 'use', () =>
+            saveFromUi({
+              model: model.id,
+              ...(settings?.backend === 'prompt' ? { backend: 'transformers' } : {}),
+            }),
+          ),
+        );
       }
-      if (!model.cached || model.updateAvailable) {
+      if (model.compatible && (!model.cached || model.updateAvailable)) {
         actions.append(
           button(model.updateAvailable ? 'Update' : 'Download', 'download', () => {
             void startModelDownload(model);
@@ -261,6 +318,9 @@ function renderModels(): void {
       }
     }
 
+    for (const btn of actions.querySelectorAll('button')) {
+      btn.setAttribute('aria-label', `${btn.textContent} ${model.label}`);
+    }
     row.append(info, actions);
     list.append(row);
   }
@@ -271,17 +331,28 @@ function renderModels(): void {
 async function refreshModels(): Promise<void> {
   const targetRevision = setupTargetRevision;
   const refreshGeneration = ++modelRefreshGeneration;
-  const response = await sendToBackground<ModelInfo[]>({
-    type: 'models:list',
-    target: 'background',
-  });
+  let response: ModelInfo[] | { error: string };
+  try {
+    response = await sendToBackground<ModelInfo[] | { error: string }>({
+      type: 'models:list',
+      target: 'background',
+    });
+  } catch (error) {
+    response = { error: errorMessage(error) };
+  }
   if (targetRevision !== setupTargetRevision || refreshGeneration !== modelRefreshGeneration) {
     return;
   }
   if (!Array.isArray(response) || response.length === 0) {
-    throw new Error('The local model catalogue could not be loaded.');
+    catalogueError = Array.isArray(response)
+      ? 'The local model catalogue could not be loaded.'
+      : response.error;
+    renderFirstRunSetup();
+    throw new Error(catalogueError);
   }
+  catalogueError = null;
   models = response;
+  renderModelOptions();
   for (const model of models) {
     const status = activeStatus;
     const loadingThisModel =
@@ -300,16 +371,12 @@ async function refreshModels(): Promise<void> {
         state: 'error',
         error: 'The previous download was interrupted. Retry it or delete the partial files.',
       });
-    } else if (model.cached) {
-      downloads.delete(model.modelId);
     } else {
       downloads.delete(model.modelId);
     }
   }
   renderModels();
-  if (firstRunVisible && setupChangeInFlight === 0) {
-    void beginFirstRunSetup();
-  }
+  if (firstRunVisible) void beginFirstRunSetup();
 }
 
 function syncDownloadPolling(): void {
@@ -421,10 +488,11 @@ async function propagateSetupTarget(
 
 function renderFirstRunSetup(): void {
   const card = el('first-run-card');
-  card.hidden = !firstRunVisible;
-  if (!firstRunVisible) return;
+  card.hidden = !firstRunVisible || settings?.backend === 'prompt';
+  if (card.hidden) return;
 
   const copy = el('first-run-copy');
+  const title = el('first-run-title');
   const status = el('first-run-status');
   const progress = el('first-run-progress');
   const bar = el<HTMLDivElement>('first-run-bar');
@@ -433,23 +501,33 @@ function renderFirstRunSetup(): void {
 
   action.hidden = true;
   progress.hidden = false;
+  title.textContent = firstRunComplete ? 'Setup complete' : 'Preparing your local model';
+  el('first-run-hint').hidden = firstRunComplete || settings?.enabled === false;
+
+  if (settings?.enabled === false) {
+    title.textContent = 'Website checks are paused';
+    status.textContent = 'Turn on website checks to resume setup.';
+    progress.hidden = true;
+    return;
+  }
 
   if (model) {
-    copy.textContent = `${model.label} is about ${model.approxDownloadMB} MB. It downloads once, stays on this device, and is cached for private offline checks.`;
+    copy.textContent = `${model.label} uses about ${model.approxDownloadMB} MB. It stays on this device for offline checks.`;
   }
 
   if (firstRunComplete) {
-    status.textContent = 'Setup complete. Grammar checking is ready in your browser tabs.';
+    status.textContent =
+      'The model corrected the test sentence. You can start typing in your browser tabs.';
     bar.style.width = '100%';
     progress.setAttribute('aria-valuenow', '100');
     return;
   }
 
-  if (!model) {
-    status.textContent = 'The local model catalogue could not be loaded.';
+  if (!model || catalogueError) {
+    status.textContent = catalogueError ?? 'Checking available models…';
     progress.hidden = true;
     action.textContent = 'Retry setup';
-    action.hidden = false;
+    action.hidden = !catalogueError;
     return;
   }
 
@@ -464,7 +542,7 @@ function renderFirstRunSetup(): void {
   }
 
   if (setupVerificationInFlight) {
-    status.textContent = 'Model downloaded. Running a test grammar check...';
+    status.textContent = 'Model downloaded. Running a test grammar check…';
     bar.style.width = '100%';
     progress.setAttribute('aria-valuenow', '100');
     return;
@@ -479,7 +557,7 @@ function renderFirstRunSetup(): void {
   }
 
   if (model.cached) {
-    status.textContent = 'Model downloaded. Preparing a test grammar check...';
+    status.textContent = 'Model downloaded. Preparing a test grammar check…';
     bar.style.width = '100%';
     progress.setAttribute('aria-valuenow', '100');
     return;
@@ -488,22 +566,24 @@ function renderFirstRunSetup(): void {
   const percent = download?.state === 'downloading' ? download.progress : 0;
   status.textContent =
     download?.state === 'downloading'
-      ? `Downloading ${model.label}... ${percent}%`
-      : `Preparing ${model.label} download...`;
+      ? `Downloading ${model.label}… ${percent}%`
+      : `Preparing ${model.label} download…`;
   bar.style.width = `${percent}%`;
   progress.setAttribute('aria-valuenow', String(percent));
 }
 
-async function finishFirstRunSetup(): Promise<void> {
+async function finishFirstRunSetup(targetRevision: number): Promise<void> {
   if (firstRunComplete || setupChangeInFlight > 0) return;
   const activation = await sendToBackground<{ ok: boolean; error?: string }>({
     type: 'setup:complete',
     target: 'background',
   });
+  if (targetRevision !== setupTargetRevision) return;
   if (!activation.ok) {
     throw new Error(activation.error ?? 'Existing tabs could not be activated.');
   }
   await completeFirstRunSetup();
+  if (targetRevision !== setupTargetRevision) return;
   firstRunComplete = true;
   removeFirstRunQuery();
   renderFirstRunSetup();
@@ -530,17 +610,25 @@ async function verifyFirstRunSetup(model: ModelInfo): Promise<void> {
       return;
     }
     if (!response.ok) throw new Error(response.error ?? 'The test grammar check failed.');
-    await finishFirstRunSetup();
+    await finishFirstRunSetup(targetRevision);
   } catch (error) {
-    setupVerificationError = errorMessage(error);
+    if (targetRevision === setupTargetRevision) setupVerificationError = errorMessage(error);
   } finally {
     setupVerificationInFlight = false;
     renderFirstRunSetup();
+    if (targetRevision !== setupTargetRevision) void beginFirstRunSetup();
   }
 }
 
 async function beginFirstRunSetup(): Promise<void> {
-  if (!firstRunVisible || firstRunComplete || setupChangeInFlight > 0) return;
+  if (
+    !firstRunVisible ||
+    firstRunComplete ||
+    catalogueError ||
+    !settings?.enabled ||
+    settings.backend === 'prompt'
+  )
+    return;
   const model = firstRunModel();
   if (!model) {
     renderFirstRunSetup();
@@ -591,6 +679,9 @@ async function beginFirstRunSetup(): Promise<void> {
     }
     lastPropagatedSetupTarget = targetKey;
   }
+  // Selecting a target can abort an obsolete download before the queued
+  // settings update finishes. Starting a new load must wait for that update.
+  if (setupChangeInFlight > 0 || setupVerificationError) return;
   if (model.cached) {
     await verifyFirstRunSetup(model);
     return;
@@ -606,7 +697,11 @@ async function beginFirstRunSetup(): Promise<void> {
 
 async function retryFirstRunSetup(): Promise<void> {
   try {
-    if (models.length === 0) await refreshModels();
+    el('page-error').hidden = true;
+    if (models.length === 0 || catalogueError) {
+      await refreshModels();
+      return;
+    }
     const model = firstRunModel();
     if (!model) throw new Error('The local model catalogue is unavailable.');
     lastPropagatedSetupTarget = null;
@@ -657,6 +752,7 @@ function wireFirstRunSetup(): void {
 // ---- Chrome built-in AI (Prompt API) setup ----
 
 function initBuiltinAi(): void {
+  const generation = ++aiCheckGeneration;
   const card = el('ai-card');
   const statusEl = el('ai-status');
   const hint = el('ai-hint');
@@ -666,10 +762,12 @@ function initBuiltinAi(): void {
   const lm = globalThis.LanguageModel;
 
   card.hidden = false;
+  setupBtn.hidden = true;
+  progressWrap.hidden = true;
 
   if (!lm) {
     hint.textContent =
-      'Chrome built-in AI is not supported in this browser. The extension will use a local model instead.';
+      'This browser does not support Chrome AI. Choose Local or Automatic to use a local model.';
     return;
   }
 
@@ -681,15 +779,15 @@ function initBuiltinAi(): void {
   };
 
   const render = (availability: LanguageModelAvailability): void => {
+    if (generation !== aiCheckGeneration) return;
     setupBtn.hidden = true;
     progressWrap.hidden = true;
     if (availability === 'available') {
       setPill('Ready', 'ready');
-      hint.textContent = "Chrome's built-in Gemini Nano is ready and used for grammar checks.";
+      hint.textContent = 'Gemini Nano is ready. Choose Chrome AI or Automatic to use it.';
     } else if (availability === 'downloadable') {
       setPill('Not set up');
-      hint.textContent =
-        'Download Gemini Nano once to enable the fastest, most efficient on-device checking.';
+      hint.textContent = 'Chrome can download Gemini Nano for on-device checks. This is optional.';
       setupBtn.hidden = false;
     } else if (availability === 'downloading') {
       setPill('Downloading…');
@@ -697,7 +795,7 @@ function initBuiltinAi(): void {
     } else {
       setPill('Unavailable', 'error');
       hint.textContent =
-        'This device does not meet the requirements for Chrome built-in AI. A local model will be used.';
+        'Chrome AI is unavailable for this device or language. Choose Local or Automatic instead.';
     }
   };
 
@@ -705,21 +803,24 @@ function initBuiltinAi(): void {
     .availability(promptApiLanguageOptions(settings?.language))
     .then(render)
     .catch((error: unknown) => {
+      if (generation !== aiCheckGeneration) return;
       setPill('Status unavailable', 'error');
       hint.textContent = `Chrome built-in AI status could not be checked: ${errorMessage(error)}`;
     });
 
-  setupBtn.addEventListener('click', () => {
+  setupBtn.onclick = () => {
     void (async () => {
       setupBtn.disabled = true;
       setupBtn.hidden = true;
       progressWrap.hidden = false;
+      progressWrap.setAttribute('aria-valuenow', '0');
       bar.style.width = '0%';
       try {
         const session = await lm.create({
           ...promptApiLanguageOptions(settings?.language),
           monitor(monitor) {
             monitor.addEventListener('downloadprogress', (event) => {
+              if (generation !== aiCheckGeneration) return;
               const progress = progressPercentage(event as ProgressEvent);
               bar.style.width = `${progress}%`;
               progressWrap.setAttribute('aria-valuenow', String(progress));
@@ -729,6 +830,7 @@ function initBuiltinAi(): void {
         session.destroy();
         render('available');
       } catch (error) {
+        if (generation !== aiCheckGeneration) return;
         setPill('Set-up failed', 'error');
         hint.textContent = `Set-up failed: ${error instanceof Error ? error.message : String(error)}`;
         progressWrap.hidden = true;
@@ -737,12 +839,12 @@ function initBuiltinAi(): void {
         setupBtn.disabled = false;
       }
     })();
-  });
+  };
 }
 
 function modelDescription(id: string): string {
   if (id === AUTO_MODEL) {
-    return 'Chooses Qwen3.5 0.8B with WebGPU, or Qwen3 0.6B when WASM is required.';
+    return 'Reuses a compatible download first. Otherwise chooses Qwen3.5 for WebGPU or Qwen3 for WASM.';
   }
   const preset = getPreset(id);
   if (!preset) return '';
@@ -759,26 +861,44 @@ function backendDescription(backend: Settings['backend']): string {
   return "Uses Chrome's built-in AI only when it is ready; otherwise uses the local model below.";
 }
 
+function renderModelOptions(): void {
+  if (!settings) return;
+  const select = el<HTMLSelectElement>('model');
+  if (select.options.length === 0) {
+    select.add(new Option('Recommended for this device', AUTO_MODEL));
+    for (const preset of MODEL_PRESETS) select.add(new Option(preset.label, preset.id));
+  }
+  for (const option of select.options) {
+    const model = models.find((candidate) => candidate.id === option.value);
+    option.disabled =
+      model?.compatible === false ||
+      (settings.device === 'wasm' && getPreset(option.value)?.requiresWebGPU === true);
+  }
+  select.value = settings.model;
+  el('model-desc').textContent = modelDescription(settings.model);
+}
+
+function renderInput(id: string, value: string): void {
+  const input = el<HTMLInputElement | HTMLTextAreaElement>(id);
+  // A storage event from another control must not erase unsaved or invalid input.
+  if (input.dataset.editing !== 'true' && input.value !== value) input.value = value;
+}
+
 function render(): void {
   if (!settings) return;
   el<HTMLInputElement>('enabled').checked = settings.enabled;
   el<HTMLSelectElement>('backend').value = settings.backend;
   el('backend-desc').textContent = backendDescription(settings.backend);
   el<HTMLSelectElement>('device').value = settings.device;
-  el<HTMLInputElement>('language').value = settings.language;
+  renderInput('language', settings.language);
   el<HTMLInputElement>('debounce').value = String(settings.debounceMs);
   el('debounce-val').textContent = String(settings.debounceMs);
-  el<HTMLInputElement>('minWords').value = String(settings.minWords);
+  el('debounce').setAttribute('aria-valuetext', `${settings.debounceMs} milliseconds`);
+  renderInput('minWords', String(settings.minWords));
   el<HTMLInputElement>('ce').checked = settings.checkContentEditable;
   el<HTMLInputElement>('ti').checked = settings.checkTextInputs;
 
-  const modelSelect = el<HTMLSelectElement>('model');
-  if (modelSelect.options.length === 0) {
-    modelSelect.add(new Option('Recommended for this device', AUTO_MODEL));
-    for (const preset of MODEL_PRESETS) modelSelect.add(new Option(preset.label, preset.id));
-  }
-  modelSelect.value = settings.model;
-  el('model-desc').textContent = modelDescription(settings.model);
+  renderModelOptions();
 
   // Local model + acceleration only matter when a local model can run. Hide
   // them for the Chrome-AI-only engine so nothing implies a local model is used.
@@ -788,10 +908,40 @@ function render(): void {
   el('model-label').textContent = settings.backend === 'auto' ? 'Fallback model' : 'Local model';
 
   el<HTMLSelectElement>('siteMode').value = settings.siteMode;
-  el<HTMLTextAreaElement>('allowlist').value = settings.allowlist.join('\n');
-  el<HTMLTextAreaElement>('denylist').value = settings.denylist.join('\n');
+  renderInput('allowlist', settings.allowlist.join('\n'));
+  renderInput('denylist', settings.denylist.join('\n'));
   el('allow-wrap').hidden = settings.siteMode !== 'allowlist';
   el('deny-wrap').hidden = settings.siteMode !== 'denylist';
+  el('site-hint').textContent =
+    settings.siteMode === 'all'
+      ? 'Toggle the current site from the toolbar. These rules only affect automatic checks.'
+      : 'One URL per line, including https:// or http://. Paths are ignored. Use file:// for all local files.';
+  renderFirstRunSetup();
+}
+
+function wireInput(id: string, parse: (value: string) => Partial<Settings>): void {
+  const input = el<HTMLInputElement | HTMLTextAreaElement>(id);
+  const error = el(`${id}-error`);
+  input.addEventListener('input', () => {
+    input.dataset.editing = 'true';
+  });
+  input.addEventListener('change', () => {
+    let patch: Partial<Settings>;
+    try {
+      patch = parse(input.value);
+    } catch (reason) {
+      input.dataset.editing = 'true';
+      input.setAttribute('aria-invalid', 'true');
+      error.textContent = `Not saved. ${errorMessage(reason)}`;
+      error.hidden = false;
+      el('saved').hidden = true;
+      return;
+    }
+    delete input.dataset.editing;
+    input.removeAttribute('aria-invalid');
+    error.hidden = true;
+    saveFromUi(patch);
+  });
 }
 
 function wire(): void {
@@ -812,18 +962,25 @@ function wire(): void {
       ...(device === 'wasm' && selectedPreset?.requiresWebGPU ? { model: AUTO_MODEL } : {}),
     });
   });
-  el<HTMLInputElement>('language').addEventListener('change', (e) =>
-    saveFromUi({ language: (e.target as HTMLInputElement).value.trim() || 'en' }),
-  );
+  wireInput('language', (value) => {
+    const language = languageTag(value);
+    if (!language) throw new Error('Enter a valid language tag, such as en-US.');
+    return { language };
+  });
   el<HTMLInputElement>('debounce').addEventListener('input', (e) => {
-    el('debounce-val').textContent = (e.target as HTMLInputElement).value;
+    const value = (e.target as HTMLInputElement).value;
+    el('debounce-val').textContent = value;
+    el('debounce').setAttribute('aria-valuetext', `${value} milliseconds`);
   });
   el<HTMLInputElement>('debounce').addEventListener('change', (e) =>
     saveFromUi({ debounceMs: Number((e.target as HTMLInputElement).value) }),
   );
-  el<HTMLInputElement>('minWords').addEventListener('change', (e) =>
-    saveFromUi({ minWords: Math.max(1, Number((e.target as HTMLInputElement).value) || 1) }),
-  );
+  wireInput('minWords', (value) => {
+    const minWords = Number(value);
+    if (!Number.isInteger(minWords) || minWords < 1 || minWords > 50)
+      throw new Error('Enter a whole number from 1 to 50.');
+    return { minWords };
+  });
   el<HTMLInputElement>('ce').addEventListener('change', (e) =>
     saveFromUi({ checkContentEditable: (e.target as HTMLInputElement).checked }),
   );
@@ -833,12 +990,8 @@ function wire(): void {
   el<HTMLSelectElement>('siteMode').addEventListener('change', (e) =>
     saveFromUi({ siteMode: (e.target as HTMLSelectElement).value as Settings['siteMode'] }),
   );
-  el<HTMLTextAreaElement>('allowlist').addEventListener('change', (e) =>
-    saveFromUi({ allowlist: parseList((e.target as HTMLTextAreaElement).value) }),
-  );
-  el<HTMLTextAreaElement>('denylist').addEventListener('change', (e) =>
-    saveFromUi({ denylist: parseList((e.target as HTMLTextAreaElement).value) }),
-  );
+  wireInput('allowlist', (value) => ({ allowlist: parseSiteList(value) }));
+  wireInput('denylist', (value) => ({ denylist: parseSiteList(value) }));
 }
 
 function wireBroadcasts(): void {
@@ -856,13 +1009,8 @@ function wireBroadcasts(): void {
         const model =
           models.find((candidate) => candidate.modelId === message.status.modelId) ??
           models.find((candidate) => candidate.active);
-        if (firstRunVisible && model) {
-          downloads.set(model.modelId, {
-            progress: message.status.progress,
-            state: 'downloading',
-          });
-          renderModels();
-        }
+        if (firstRunVisible && model && !model.cached)
+          updateProgress(model.modelId, message.status.progress);
       } else if (
         message.status.state === 'error' ||
         (message.status.state === 'ready' && message.status.device !== 'built-in')
@@ -873,8 +1021,7 @@ function wireBroadcasts(): void {
       }
     } else if (isDownloadProgress(message)) {
       if (message.state === 'downloading') {
-        downloads.set(message.modelId, { progress: message.progress, state: 'downloading' });
-        renderModels();
+        updateProgress(message.modelId, message.progress);
       } else if (message.state === 'error') {
         downloads.set(message.modelId, {
           progress: 0,
@@ -917,11 +1064,18 @@ async function init(): Promise<void> {
   render();
   onSettingsChanged((next) => {
     settingsChangeGeneration++;
+    const languageChanged = settings?.language !== next.language;
+    const enabledChanged = settings?.enabled !== next.enabled;
     const runnerChanged =
       settings !== null && runnerSettingsKey(settings) !== runnerSettingsKey(next);
+    if (firstRunVisible && (runnerChanged || enabledChanged)) {
+      setupTargetRevision++;
+      setupVerificationError = null;
+    }
     settings = next;
     render();
-    if (runnerChanged) {
+    if (languageChanged) initBuiltinAi();
+    if (runnerChanged || enabledChanged) {
       void refreshModels().catch((error: unknown) =>
         showPageError('The model list could not be refreshed after a settings change.', error),
       );
@@ -948,7 +1102,6 @@ async function init(): Promise<void> {
   }
   renderModelStatus();
   await refreshModels();
-  await beginFirstRunSetup();
 }
 
 void init().catch((error: unknown) => {

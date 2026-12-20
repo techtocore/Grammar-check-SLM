@@ -4,17 +4,18 @@
 
 import { replaceContentEditableRange } from './contenteditable-edit';
 
-export interface CharPos {
+interface TextRun {
   node: Text;
-  offset: number;
-  readonly?: boolean;
+  start: number;
+  end: number;
+  readonly: boolean;
 }
 
 export interface DomText {
   root: HTMLElement;
   text: string;
-  /** For each char index in `text`: its DOM position, or null for a synthetic separator. */
-  positions: Array<CharPos | null>;
+  /** One span per text node. Gaps between spans are synthetic separators. */
+  runs: TextRun[];
   /** Projected offsets occupied by skipped DOM-only content. */
   barriers: number[];
 }
@@ -88,9 +89,8 @@ function nearestBlock(node: Node, root: HTMLElement): Element {
 
 /** Builds the plain-text projection of a contenteditable element with a char→DOM map. */
 export function buildDomText(root: HTMLElement): DomText {
-  const positions: Array<CharPos | null> = [];
+  const runs: TextRun[] = [];
   const barriers: number[] = [];
-  const recordedBarriers = new Set<Element>();
   let text = '';
   let lastBlock: Element | null = null;
 
@@ -98,11 +98,9 @@ export function buildDomText(root: HTMLElement): DomText {
     acceptNode(node): number {
       if (node instanceof Element) {
         const readonly = node.getAttribute('contenteditable')?.toLowerCase() === 'false';
-        if ((readonly || shouldRejectSubtree(node, root)) && !recordedBarriers.has(node)) {
-          barriers.push(text.length);
-          recordedBarriers.add(node);
-        }
-        if (shouldRejectSubtree(node, root)) return NodeFilter.FILTER_REJECT;
+        const skip = shouldRejectSubtree(node, root);
+        if (readonly || skip) barriers.push(text.length);
+        if (skip) return NodeFilter.FILTER_REJECT;
       }
       if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
       if (node.nodeName === 'BR') return NodeFilter.FILTER_ACCEPT;
@@ -113,103 +111,89 @@ export function buildDomText(root: HTMLElement): DomText {
   let node: Node | null;
   while ((node = walker.nextNode()) !== null) {
     if (node.nodeName === 'BR') {
+      barriers.push(text.length);
       text += '\n';
-      positions.push(null);
       lastBlock = null;
       continue;
     }
-    const textNode = node as Text;
-    const block = nearestBlock(textNode, root);
+    if (!(node instanceof Text) || !node.length) continue;
+    const block = nearestBlock(node, root);
     if (lastBlock !== null && block !== lastBlock) {
+      barriers.push(text.length);
       text += '\n';
-      positions.push(null);
     }
     lastBlock = block;
-    const data = textNode.data;
-    const readonly = isProtected(textNode, root);
-    for (let k = 0; k < data.length; k++) {
-      text += data[k];
-      positions.push({ node: textNode, offset: k, ...(readonly ? { readonly: true } : {}) });
-    }
+    const start = text.length;
+    text += node.data;
+    runs.push({ node, start, end: text.length, readonly: isProtected(node, root) });
   }
 
-  return { root, text, positions, barriers };
+  return { root, text, runs, barriers };
 }
 
-function caretAfterLast(dom: DomText, index: number): CharPos | null {
-  for (let k = Math.min(index, dom.positions.length - 1); k >= 0; k--) {
-    const pos = dom.positions[k];
-    if (pos) return { node: pos.node, offset: pos.offset + 1 };
+/** First index satisfying a monotonic condition in a list sorted by document order. */
+function lowerBound<T>(items: readonly T[], matches: (item: T) => boolean): number {
+  let lo = 0;
+  let hi = items.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (matches(items[mid]!)) hi = mid;
+    else lo = mid + 1;
   }
-  return null;
+  return lo;
 }
 
-function caretBefore(dom: DomText, index: number): CharPos | null {
-  const pos = dom.positions[index];
-  if (pos && !pos.readonly) return { node: pos.node, offset: pos.offset };
-  return caretAfterLast(dom, index - 1);
-}
-
-function caretAfter(dom: DomText, index: number): CharPos | null {
-  const pos = dom.positions[index];
-  if (pos) return { node: pos.node, offset: pos.offset + 1 };
-  return caretAfterLast(dom, index - 1);
-}
-
-function comparePoints(left: CharPos, rightNode: Node, rightOffset: number): number | null {
-  try {
-    const leftRange = document.createRange();
-    leftRange.setStart(left.node, left.offset);
-    leftRange.collapse(true);
-    const rightRange = document.createRange();
-    rightRange.setStart(rightNode, rightOffset);
-    rightRange.collapse(true);
-    return leftRange.compareBoundaryPoints(Range.START_TO_START, rightRange);
-  } catch {
-    return null;
-  }
+function runAt(dom: DomText, index: number): TextRun | undefined {
+  const run = dom.runs[lowerBound(dom.runs, (span) => span.end > index)];
+  return run && run.start <= index ? run : undefined;
 }
 
 /** Maps a live DOM selection point back to an offset in the plain-text projection. */
 export function domOffsetForPoint(dom: DomText, node: Node, offset: number): number | null {
+  if (!dom.root.contains(node) || !Number.isInteger(offset) || offset < 0) return null;
   if (node instanceof Text) {
-    let lastIndex = -1;
-    for (let index = 0; index < dom.positions.length; index++) {
-      const position = dom.positions[index];
-      if (position?.node !== node) continue;
-      if (position.offset >= offset) return index;
-      lastIndex = index;
-    }
-    if (lastIndex >= 0) return lastIndex + 1;
+    const run = dom.runs.find((span) => span.node === node);
+    return run && offset <= node.length ? run.start + offset : null;
   }
-
-  for (let index = 0; index <= dom.text.length; index++) {
-    const caret =
-      index === dom.text.length
-        ? caretAfterLast(dom, dom.positions.length - 1)
-        : caretBefore(dom, index);
-    if (!caret) continue;
-    const comparison = comparePoints(caret, node, offset);
-    if (comparison === null) return null;
-    if (comparison >= 0) return index;
-  }
-  return dom.text.length;
+  if (offset > node.childNodes.length) return null;
+  const point = dom.root.ownerDocument.createRange();
+  point.setStart(node, offset);
+  point.collapse(true);
+  const next = lowerBound(dom.runs, (span) => point.comparePoint(span.node, 0) >= 0);
+  return dom.runs[next]?.start ?? dom.text.length;
 }
 
 /** Resolves a [start, end) character range into a DOM Range (collapsed if start === end). */
 export function resolveRange(dom: DomText, start: number, end: number): Range | null {
-  if (dom.barriers.some((offset) => start < offset && offset < end)) return null;
-  const startCaret = caretBefore(dom, start);
-  const endCaret = start === end ? startCaret : caretAfter(dom, end - 1);
-  if (!startCaret || !endCaret) return null;
-  try {
-    const range = document.createRange();
-    range.setStart(startCaret.node, startCaret.offset);
-    range.setEnd(endCaret.node, endCaret.offset);
-    return range;
-  } catch {
+  if (
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    start < 0 ||
+    end > dom.text.length ||
+    start > end
+  )
     return null;
-  }
+  const barrier = dom.barriers[lowerBound(dom.barriers, (offset) => offset > start)];
+  if (barrier !== undefined && barrier < end) return null;
+  const collapsed = start === end;
+  const right = runAt(dom, start);
+  const left = collapsed ? runAt(dom, start - 1) : undefined;
+  if (left?.readonly || right?.readonly) return null;
+  const first = right ?? left;
+  const last = collapsed ? first : runAt(dom, end - 1);
+  if (
+    !first ||
+    !last ||
+    last.readonly ||
+    !dom.root.contains(first.node) ||
+    !dom.root.contains(last.node)
+  )
+    return null;
+  if (start - first.start > first.node.length || end - last.start > last.node.length) return null;
+  const range = dom.root.ownerDocument.createRange();
+  range.setStart(first.node, start - first.start);
+  range.setEnd(last.node, end - last.start);
+  return range;
 }
 
 /**
@@ -224,17 +208,8 @@ export function applyDomEdit(
   expectedOriginal: string,
   suggestion: string,
 ): boolean {
-  if (start < 0 || end > dom.text.length || start > end) return false;
   if (dom.text.slice(start, end) !== expectedOriginal) return false;
-  if (dom.barriers.some((offset) => start < offset && offset < end)) return false;
-  if (start === end) {
-    const adjacent = [dom.positions[start - 1], dom.positions[start]];
-    if (adjacent.some((position) => position?.readonly)) return false;
-  } else if (dom.positions.slice(start, end).some((position) => position?.readonly)) {
-    return false;
-  }
-
   const range = resolveRange(dom, start, end);
-  if (!range) return false;
+  if (!range || range.toString() !== expectedOriginal) return false;
   return replaceContentEditableRange(dom.root, range, suggestion);
 }

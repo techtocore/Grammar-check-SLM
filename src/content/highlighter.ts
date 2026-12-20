@@ -79,10 +79,27 @@ export class HighlightSet {
   }
 
   clear(): void {
-    const highlight = getSharedHighlight();
-    for (const range of this.ranges) highlight?.delete(range);
+    for (const range of this.ranges) sharedHighlight?.delete(range);
     this.ranges = [];
   }
+}
+
+/** Clip a line fragment, not the bounding box of a whole wrapped suggestion. */
+export function visibleUnderlineRect(
+  rect: DOMRectReadOnly,
+  bounds: DOMRectReadOnly,
+): DOMRect | null {
+  const top = Math.max(0, bounds.top, rect.top);
+  const left = Math.max(0, bounds.left, rect.left);
+  const right = Math.min(window.innerWidth, bounds.right, rect.left + (rect.width || 4));
+  // A clipped bottom edge must not turn into a spurious line at the field border.
+  if (
+    right <= left ||
+    rect.bottom > Math.min(window.innerHeight, bounds.bottom) ||
+    rect.bottom < top + 2
+  )
+    return null;
+  return new DOMRect(left, top, right - left, rect.bottom - top);
 }
 
 /** A fixed-position layer that draws underline marks from viewport rects. */
@@ -101,6 +118,7 @@ export class Overlay {
   }
 
   setRects(rects: DOMRect[]): void {
+    if (!this.layer.isConnected) document.body.appendChild(this.layer);
     while (this.marks.length < rects.length) {
       const mark = document.createElement('div');
       mark.className = 'gcslm-underline';
@@ -114,7 +132,7 @@ export class Overlay {
       if (rect) {
         mark.style.left = `${rect.left}px`;
         mark.style.top = `${rect.bottom - 2}px`;
-        mark.style.width = `${Math.max(rect.width, 4)}px`;
+        mark.style.width = `${rect.width}px`;
         mark.style.display = '';
       } else if (mark.style.display !== 'none') {
         mark.style.display = 'none';

@@ -1,193 +1,121 @@
-# Grammar Check SLM 🔍✍️
+# Grammar Check SLM
 
-![License: MIT](https://img.shields.io/badge/License-MIT-brightgreen)
-![Manifest V3](https://img.shields.io/badge/Manifest-V3-4285F4)
-![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6)
-![AI: 100% on-device](https://img.shields.io/badge/AI-100%25%20on--device-10B981)
-![Chrome Web Store Version](https://img.shields.io/chrome-web-store/v/lohelopgomgjmabihgmcdpnmckjpdbhd)
+Grammar, spelling, and punctuation suggestions for Chromium browsers. Checks run on your
+device, using a local Qwen model by default or Chrome's built-in AI when you choose it.
+No account or correction server is required.
 
-A privacy-first [Chromium extension](https://chromewebstore.google.com/detail/lohelopgomgjmabihgmcdpnmckjpdbhd?utm_source=item-share-cb) that fixes grammar and spelling **entirely on your device**. It
-uses a downloaded **Qwen** model via
-[Transformers.js](https://github.com/huggingface/transformers.js) by default. Chrome's **built-in AI
-(Gemini Nano)** is available as an optional engine. Edited text is never uploaded; local model
-weights download once during setup and are then cached for offline use.
+[Install from the Chrome Web Store](https://chromewebstore.google.com/detail/lohelopgomgjmabihgmcdpnmckjpdbhd)
+· [Privacy](PRIVACY.md) · [Release notes](CHANGELOG.md) · [MIT license](LICENSE)
 
-![Extension pop-up and suggested corrections](/assets/extension.png)
+## First use
 
-## ✨ Features
+1. Install the extension. On a fresh install, Settings opens and starts preparing the
+   recommended local model. Keep the tab open through the download and test correction.
+2. Focus a writing field and enter `She go to school every day.` Pause until an underline
+   appears under **go**. The default threshold is three words and the typing delay is 900 ms.
+3. Hover or tap the underline, or press **Alt+Shift+G** for the first visible suggestion.
+   Choose **Replace**, **Insert**, **Remove**, or **Dismiss**. **Esc** closes the suggestion.
 
-- 🔒 **Truly private corrections** — every check runs locally; edited text is never uploaded.
-- 🤖 **Reliable local default** — **Qwen3.5 0.8B** on WebGPU, with **Qwen3 0.6B** selected for WASM
-  and memory-constrained devices.
-- ⚡ **Optional Chrome AI** — Automatic uses **Gemini Nano** only when it is already ready, without
-  interrupting checks to download it.
-- 🌱 **Adaptive readiness** — recently used, already-downloaded models warm during a browser-idle
-  window after restart, typing intent refreshes them early, and memory is released after inactivity.
-- ✒️ **Real-world fields** — rich-text (`contenteditable`) **and** `<textarea>` / `<input>`.
-- 🎯 **Precise fixes** — a word-level **LCS diff** maps each correction to an exact text range, and
-  **sentence-aware** checking (`Intl.Segmenter`) with caching never re-processes unchanged text.
-- 🎨 **No caret jumps** — non-destructive **CSS Custom Highlight API** for rich text, a positioned
-  overlay for inputs.
-- ✍️ **Built-in editor** — paste a sentence or paragraph for a semantic added/removed diff,
-  automatic local draft recovery, a full-page editing mode, and one-click **copy**.
-- 🖱️ **Right-click to correct** — select text anywhere to fix it in place, or copy the corrected
-  version for read-only text.
-- 🛠️ **Configurable** — engine, model, acceleration, typing delay, fields, and per-site rules.
+The first check after a model has been unloaded can take longer. Suggestions are generated
+by a small language model and can be wrong. Review changes before using them.
 
-## 🏗️ How it works
+## Ways to check text
 
-```
-Content script  ──check──▶  Service worker  ──config──▶  Offscreen document
-  field adapters             message router              Prompt API (Gemini Nano)
-  highlighter                settings + menus            Transformers.js (Qwen3.5 / Qwen3)
-  tooltip                    offscreen lifecycle         WebGPU / WASM · LRU cache
-       ◀─────────────────  corrections  ───────────────────────
-```
+- **On websites:** Automatic checking works in text inputs, textareas, and rich-text
+  editors. The extension skips password fields and fields marked with sensitive
+  autocomplete tokens, such as one-time codes and payment card details.
+- **From the context menu:** Select text and choose **Correct grammar of …**. An editable
+  selection is corrected in place if the field and text still match. For read-only text,
+  the popup opens a temporary selection. **Back to draft** restores your saved draft.
+  When Chrome cannot open the popup, the page can offer a **Copy** button instead.
+- **In the toolbar editor:** Paste or type text. Checks run after a pause, or press
+  **Ctrl+Enter** (**⌘+Enter** on macOS). Turn off **Show changes** to see plain text.
+  **Copy text** always copies the corrected version. **Use result** replaces the input.
+  The expand button opens the same local draft in a full-page editor. **Clear** removes
+  the saved draft and its result.
 
-- **`src/core`** — pure, fully unit-tested logic: tokenizer, LCS word diff, sentence segmentation,
-  LRU cache, prompt building, and correction assembly.
-- **`src/offscreen`** — hosts the engines (Prompt API + Transformers.js), device selection, caching.
-- **`src/background`** — message router, offscreen lifecycle, settings, context menus.
-- **`src/content`** — field discovery, adapters (contenteditable / input), highlighter, tooltip.
-- **`src/popup` · `src/options`** — the UI.
-- **`src/shared`** — typed message protocol, settings storage, model catalogue, logger.
+Under **Controls**, toggle automatic website checks globally or for the current site.
+These switches do not disable the built-in editor or explicit context-menu requests.
+In **Settings**, adjust the field types, minimum word count, delay, and language tag
+(for example, `en-GB` or `fr`). The tag guides segmentation and Chrome AI language
+selection; it does not translate text or guarantee support for a language.
 
-## 🚀 Getting started
+Site rules apply to exact origins. Enter one URL per line, including the scheme and any
+non-default port. `https://example.com/path` becomes `https://example.com`; subdomains
+and `http://example.com` are separate. `file://` covers **all** permitted local files.
+Invalid lists are not saved.
 
-### Prerequisites
+## Engines and model storage
 
-- Node.js **24.15+ recommended** (`.nvmrc` selects Node 24). Also supported: Node 22.22.2+
-  and Node 26+.
-- A Chromium-based browser, version **116+** (for the offscreen + `getContexts` APIs). WebGPU
-  (Chrome 113+) is used automatically when available.
+| Engine          | How it works                                                                      |
+| --------------- | --------------------------------------------------------------------------------- |
+| Local (default) | Runs a downloaded Qwen model with Transformers.js and ONNX Runtime Web.           |
+| Automatic       | Uses Chrome AI when already ready; otherwise uses the local model.                |
+| Chrome AI       | Uses only Gemini Nano. Choose **Set up** in Settings if Chrome offers a download. |
 
-### Build
+**Recommended for this device** reuses a compatible completed download first. With no
+usable cache, it selects Qwen3.5 0.8B (WebGPU required, about 1 GB) or Qwen3 0.6B
+(WebGPU or CPU/WASM, about 550 MB). Changing acceleration can require different weights.
+Use **Local models** to download, update, or delete these files. Chrome manages Gemini
+Nano separately.
 
-```bash
+Startup and focus warmups use only cached models. After a restart, a recent user can
+get a warmup while the browser is idle. The runner releases memory after five minutes
+of inactivity once queued work finishes. A real check can download missing or evicted
+weights again. Your writing is not part of these requests. See [Privacy](PRIVACY.md)
+for local storage, permissions, and model-host details.
+
+**If setup stalls:** Check the status in Settings. Retry a partial download, or delete
+the partial files and download again. For GPU or memory errors, select **WASM only**
+and the compatible Qwen3 model. If a website doesn't show suggestions, check its site
+rule, field type, word threshold, and Chrome site permissions. Reload tabs that were
+open during an extension update.
+
+## Build and load locally
+
+Use Node.js 24.15+ on the 24 release line recommended by `.nvmrc`. The project also
+supports Node 22.22.2+ on the 22 line and Node 26+. Use Chromium 116 or later; Chrome
+AI availability depends on the browser, device, and language.
+
+```sh
 npm ci
-npm run build      # production build into ./build
-# or: npm run dev   # watch mode
+npm run build
 ```
 
-### Load in Chrome
+1. Open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacked**.
+2. Select the generated `build` directory. For development, use a separate browser
+   profile to avoid duplicate suggestions from a store installation.
+3. Open [the demo](test.html). For local files, enable **Allow access to file URLs**
+   on the extension's details page. Alternatively, serve the checkout on loopback
+   with `python -m http.server 8000 --bind 127.0.0.1` and open
+   `http://127.0.0.1:8000/test.html`.
 
-1. Open `chrome://extensions/`
-2. Enable **Developer mode**
-3. Click **Load unpacked** and select the `build` directory
-4. Try it on any website, or open the included [`test.html`](/test.html)
+The demo includes rich-text formatting, a scrolling textarea, and a question. Check
+that replacements preserve formatting, underlines stay inside the scrolled field,
+and the model corrects rather than answers the question.
 
-> **Testing with `test.html` (a local file):** Chrome does **not** run extensions on `file://`
-> pages by default. Either enable **“Allow access to file URLs”** on the extension's details page,
-> or serve the file over HTTP (e.g. `npx serve .` then open `http://localhost:3000/test.html`).
+## Development
 
-On first installation, the extension opens Settings and immediately downloads the recommended local
-model (about 1 GB with WebGPU or 550 MB with WASM), with visible progress and retry guidance. The
-model stays on the device and is cached for offline use. Setup finishes only after a test sentence
-is corrected successfully, then activates grammar checking in already-open browser tabs. Chrome
-built-in AI can also be set up from Settings when supported. Wavy underlines appear once the local
-engine is ready. Open the page's DevTools console for `[GrammarSLM:content]` logs to confirm checks
-are running.
-
-## ⚙️ Configuration
-
-Open the extension's **Settings** page (or the ⚙ button in the popup) to configure:
-
-| Setting      | Description                                                             |
-| ------------ | ----------------------------------------------------------------------- |
-| AI engine    | `Local` (default), `Automatic` (any ready engine), or `Chrome AI` only  |
-| Local model  | `Recommended for this device`, Qwen3.5 0.8B, or Qwen3 0.6B              |
-| Acceleration | `Automatic` (WebGPU → WASM), WebGPU only, or WASM only (local models)   |
-| Language     | BCP-47 locale used for sentence segmentation                            |
-| Typing delay | Debounce before a check runs                                            |
-| Fields       | Toggle rich-text and/or input/textarea checking                         |
-| Sites        | Run everywhere, only on an allow list, or everywhere except a deny list |
-
-Right-click the toolbar icon or any text field to quickly toggle checking on the current site.
-Select text anywhere and right-click **“Correct grammar of …”** to correct it in place (or copy the
-result for read-only text).
-
-![Extension settings](/assets/settings.png)
-
-### Engines
-
-- **Local models (Transformers.js)** — the default engine prepared and verified during first-run
-  setup. `Recommended for this device` selects **Qwen3.5 0.8B** with WebGPU or **Qwen3 0.6B** with
-  WASM. Qwen3.5 uses the current optimized ONNX export with a verified mixed-precision configuration
-  and requires WebGPU; Qwen3 0.6B is the compatible choice for older or memory-constrained devices.
-- **Automatic engine** — uses Chrome built-in AI only when Gemini Nano is already ready, otherwise
-  it immediately uses the selected local model. Automatic local selection prefers a compatible
-  model that is already downloaded before considering a new download. It never starts a Chrome AI
-  download during a tab grammar check.
-- **Chrome built-in AI (Prompt API / Gemini Nano)** — optional. Chrome manages and shares this model
-  across the browser. Settings provides its explicit one-time **Set up** action when supported.
-
-### Readiness and resource use
-
-- After browser restart, active users get an early warmup only after Chrome reports an idle window.
-  This uses ready Chrome AI or a fully cached local model and is strictly offline: startup and field
-  focus never initiate model downloads.
-- Focusing or typing in an eligible field sends a coalesced cache-only warmup hint, so model
-  initialization overlaps the typing delay instead of blocking the first correction.
-- A real grammar check may restore a missing or browser-evicted local model, because checking cannot
-  run without its weights. Explicit model choices are honored; Automatic reuses a compatible cached
-  model first to avoid unnecessary bandwidth.
-- After five minutes without grammar activity, the model session and offscreen runner are released
-  to return GPU/WASM memory to the browser. Active or queued checks are never interrupted.
-
-## 🧪 Development
-
-```bash
-npm run typecheck   # tsc --noEmit
-npm run lint        # eslint (flat config)
-npm run test        # vitest (core + DOM mapping)
-npm run format      # prettier
-npm run check       # formatting + typecheck + lint + test + production build verification
-npm audit           # known dependency advisories
+```sh
+npm run dev          # Watch and rebuild; reload the unpacked extension after changes
+npm run typecheck    # TypeScript, no emit
+npm run lint         # ESLint
+npm test             # Vitest unit and DOM suites, then Node build-loader tests
+npm run format       # Format with Prettier
+npm run check        # Formatting, types, lint, tests, production build and verification
 ```
 
-The core algorithms (diff, segmentation, caching, correction assembly) and the contenteditable
-offset↔DOM mapping are covered by unit tests under `src/**/*.test.ts`.
+The Manifest V3 [service worker](src/background/service-worker.ts) routes checks to an
+[offscreen runner](src/offscreen/corrector.ts). The runner processes bounded batches of
+sentence chunks, caches sentence-relative edits, and maps them to document offsets.
+[Core logic](src/core) handles segmentation, word alignment, and rewrite detection.
+[Content adapters](src/content/fields) map edits to rich-text ranges or a text-field
+overlay without replacing page markup. [Popup](src/popup) and [Settings](src/options)
+share [extension-page styles](public/ui.css) and [typed messages](src/shared/messages.ts).
 
-CI runs the full checks and dependency audit on Node 22, 24, and 26. Dependabot opens weekly
-npm and GitHub Actions update PRs. TypeScript stays on the latest 6.0 patch until
-typescript-eslint supports TypeScript 7; do not bypass its peer-dependency requirements.
-Node typings stay on the recommended Node 24 release line.
-
-## 🔧 Tech stack
-
-- TypeScript · Webpack 5 · Chrome Extension Manifest V3 (offscreen document)
-- Chrome built-in AI **Prompt API** (Gemini Nano) with a Transformers.js fallback
-- Transformers.js (ONNX Runtime Web) with WebGPU + WASM · Qwen3.5 / Qwen3 SLMs
-- `Intl.Segmenter` · CSS Custom Highlight API
-- Vitest · ESLint · Prettier
-
-## 🔒 Privacy
-
-Your text is checked **entirely on your device** and is never sent to the
-developer or any third party. The extension has no servers, no accounts, no
-analytics, and no tracking. Settings, built-in editor drafts, and downloaded
-model files are stored locally. See the full [Privacy Policy](PRIVACY.md).
-
-## 🙏 Acknowledgments
-
-- [Hugging Face](https://huggingface.co/) for Transformers.js and the ONNX model conversions
-- [Qwen team](https://github.com/QwenLM/Qwen3) for the Qwen3 models
-- AI coding tools including GitHub Copilot
-
-## 📦 Publishing
-
-- **License** — [MIT](LICENSE)
-- **Privacy policy** — [PRIVACY.md](PRIVACY.md) (this is the URL to give the
-  Chrome Web Store dashboard)
-- **Release notes** — [CHANGELOG.md](CHANGELOG.md)
-
-Build the extension with `npm run build`, then zip the **contents** of `build/`
-(with `manifest.json` at the zip root) to upload.
-
-## 📄 License
-
-[MIT](LICENSE) © techtocore
-
----
-
-**Made with ❤️ for privacy-conscious users**
+CI checks Node 22, 24, and 26. Dependabot proposes weekly updates. Keep TypeScript
+within the lint stack's supported peer range and Node typings aligned with `.nvmrc`.
+When updating inference dependencies, check the [runtime notices](THIRD_PARTY_NOTICES.txt),
+Webpack loaders, and [packaged assets](scripts/verify-build.mjs). For a release, keep
+package and manifest versions in sync, run the checks, and zip the **contents** of
+`build` with `manifest.json` at the archive root.

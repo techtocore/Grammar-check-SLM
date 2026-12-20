@@ -1,0 +1,207 @@
+/* Shared by extension pages only. Never inject page-wide rules into a website. */
+:root {
+  color-scheme: light dark;
+  --canvas: #f5f8f8;
+  --surface: #fff;
+  --subtle: #eff4f4;
+  --hover: #e2eceb;
+  --text: #142e31;
+  --muted: #53696c;
+  --border: #d9e4e4;
+  --edge: #b9cbcb;
+  --accent: #086961;
+  --accent-hover: #04534e;
+  --accent-soft: #daf3ed;
+  --on-accent: #fff;
+  --success: #116a45;
+  --warning: #894e00;
+  --danger: #ac303b;
+  --shadow: 0 2px 5px #16353307, 0 10px 30px #16353305;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #10181b;
+    --surface: #192428;
+    --subtle: #213034;
+    --hover: #2b3d42;
+    --text: #eff7f6;
+    --muted: #afc3c5;
+    --border: #314448;
+    --edge: #496066;
+    --accent: #6ad8c5;
+    --accent-hover: #8ee5d5;
+    --accent-soft: #183f3b;
+    --on-accent: #092c28;
+    --success: #74dfac;
+    --warning: #ffc573;
+    --danger: #ff9ba3;
+    --shadow: 0 4px 18px #0002;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  color: var(--text);
+  background: var(--canvas);
+  font:
+    14px/1.5 'Segoe UI Variable',
+    'Segoe UI',
+    system-ui,
+    sans-serif;
+  accent-color: var(--accent);
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+h1,
+h2 {
+  line-height: 1.25;
+  font-weight: 680;
+  letter-spacing: -0.02em;
+}
+
+button,
+input,
+select,
+textarea {
+  margin: 0;
+  font: inherit;
+  color: inherit;
+}
+
+button,
+select,
+input[type='checkbox'],
+input[type='range'] {
+  cursor: pointer;
+}
+
+button {
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  font-weight: 600;
+  touch-action: manipulation;
+  transition:
+    background 120ms,
+    color 120ms,
+    border-color 120ms;
+}
+
+:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.input,
+.select,
+.editor-input {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.input:focus,
+.select:focus,
+.editor-input:focus {
+  outline: 0;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+::placeholder {
+  color: var(--muted);
+}
+
+a {
+  color: var(--accent);
+  text-underline-offset: 3px;
+}
+
+.logo {
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.switch {
+  appearance: none;
+  display: grid;
+  align-items: center;
+  flex: none;
+  width: 40px;
+  height: 24px;
+  padding: 3px;
+  border: 0;
+  border-radius: 99px;
+  background: #77888c;
+  transition: background 160ms;
+}
+
+.switch::after {
+  content: '';
+  width: 18px;
+  height: 18px;
+  background: white;
+  border-radius: 50%;
+  box-shadow: 0 1px 3px #0003;
+  transition: transform 160ms;
+}
+
+.switch:checked {
+  background: var(--accent);
+}
+
+.switch:checked::after {
+  background: var(--on-accent);
+  transform: translateX(16px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .switch {
+    appearance: auto;
+  }
+  .switch::after {
+    content: none;
+  }
+  .input:focus,
+  .select:focus,
+  .editor-input:focus {
+    outline: 2px solid Highlight;
+  }
+}

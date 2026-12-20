@@ -14,5 +14,6 @@ describe('progressPercentage', () => {
   it('clamps invalid event ranges', () => {
     expect(progressPercentage({ lengthComputable: false, loaded: -1, total: 0 })).toBe(0);
     expect(progressPercentage({ lengthComputable: false, loaded: 2, total: 0 })).toBe(100);
+    expect(progressPercentage({ lengthComputable: true, loaded: NaN, total: 42 })).toBe(0);
   });
 });

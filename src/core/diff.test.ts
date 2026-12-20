@@ -92,4 +92,28 @@ describe('diffWords', () => {
     const corrected = '私は良い学生です。';
     expect(apply(original, diffWords(original, corrected, 'ja'))).toBe(corrected);
   });
+
+  it.each([
+    ['The café café is open today.', 'The café is open today.'],
+    ['One two then three four.', 'One extra two three more four.'],
+    ['私たちは毎日毎日歩きます。', '私たちは毎日歩きます。'],
+    ['This is incorrect,actually.', 'This is correct, actually.'],
+    ['   ', 'Hello'],
+    ['', 'A new sentence.'],
+  ])('round-trips edits without moving or overlapping offsets: %s', (original, target) => {
+    const edits = diffWords(original, target, 'ja');
+    let end = 0;
+    for (const edit of edits) {
+      expect(edit.start).toBeGreaterThanOrEqual(end);
+      expect(original.slice(edit.start, edit.end)).toBe(edit.original);
+      expect(edit.start === edit.end).toBe(edit.kind === 'insert');
+      end = edit.end;
+    }
+    expect(apply(original, edits)).toBe(target);
+  });
+
+  it('leaves intentional spacing outside changed words alone', () => {
+    const original = 'I\t has  a cat.';
+    expect(apply(original, diffWords(original, 'I have a cat.', 'en'))).toBe('I\t have  a cat.');
+  });
 });

@@ -27,6 +27,7 @@ export class Tooltip {
   private hideTimer: number | null = null;
   private current: Correction | null = null;
   private callbacks: TooltipCallbacks | null = null;
+  private returnFocus?: HTMLElement;
 
   // Hides the tooltip when the user taps/clicks anywhere outside it — the only
   // dismissal path on touch, where there is no pointer-leave.
@@ -35,7 +36,7 @@ export class Tooltip {
   };
 
   private readonly onDocumentKeyDown = (event: KeyboardEvent): void => {
-    if (event.key === 'Escape') this.hide();
+    if (event.key === 'Escape') this.hide(true);
   };
 
   constructor() {
@@ -65,18 +66,21 @@ export class Tooltip {
 
     actions.append(this.acceptBtn, this.ignoreBtn);
     this.root.append(this.label, this.body, actions);
-    document.body.appendChild(this.root);
-
-    this.acceptBtn.addEventListener('click', () => {
-      if (this.current && this.callbacks) this.callbacks.onAccept(this.current);
-      this.hide();
-    });
-    this.ignoreBtn.addEventListener('click', () => {
-      if (this.current && this.callbacks) this.callbacks.onIgnore(this.current);
-      this.hide();
-    });
+    // Don't let clicking a suggestion move the caret out of the field.
+    actions.addEventListener('mousedown', (event) => event.preventDefault());
+    this.acceptBtn.addEventListener('click', () => this.finish('onAccept'));
+    this.ignoreBtn.addEventListener('click', () => this.finish('onIgnore'));
     this.root.addEventListener('mouseenter', () => this.cancelHide());
     this.root.addEventListener('mouseleave', () => this.scheduleHide());
+    this.root.addEventListener('focusout', (event) => {
+      if (!this.contains(event.relatedTarget)) this.scheduleHide();
+    });
+  }
+
+  private finish(action: keyof TooltipCallbacks): void {
+    const { current, callbacks } = this;
+    this.hide(true);
+    if (current && callbacks) callbacks[action](current);
   }
 
   contains(node: EventTarget | null): boolean {
@@ -87,10 +91,17 @@ export class Tooltip {
     return this.root.style.display !== 'none' && this.current === correction;
   }
 
-  show(rect: DOMRect, correction: Correction, callbacks: TooltipCallbacks): void {
+  show(
+    rect: DOMRect,
+    correction: Correction,
+    callbacks: TooltipCallbacks,
+    returnFocus?: HTMLElement,
+  ): void {
     this.cancelHide();
     this.current = correction;
     this.callbacks = callbacks;
+    this.returnFocus = returnFocus;
+    if (!this.root.isConnected) document.body.appendChild(this.root);
 
     this.label.textContent = LABELS[correction.kind];
     this.acceptBtn.textContent = ACCEPT_LABELS[correction.kind];
@@ -124,9 +135,11 @@ export class Tooltip {
     // on every show; hide() removes it.
     document.addEventListener('pointerdown', this.onOutsidePointerDown, true);
     document.addEventListener('keydown', this.onDocumentKeyDown, true);
+    if (returnFocus) this.acceptBtn.focus({ preventScroll: true });
   }
 
   scheduleHide(delay = 220): void {
+    if (this.root.contains(document.activeElement)) return;
     this.cancelHide();
     this.hideTimer = window.setTimeout(() => this.hide(), delay);
   }
@@ -138,19 +151,21 @@ export class Tooltip {
     }
   }
 
-  hide(): void {
-    this.cancelHide();
+  hide(restoreFocus = false): void {
+    const field = this.returnFocus;
+    this.returnFocus = undefined;
     document.removeEventListener('pointerdown', this.onOutsidePointerDown, true);
     document.removeEventListener('keydown', this.onDocumentKeyDown, true);
     this.root.style.display = 'none';
+    this.body.replaceChildren();
     this.current = null;
     this.callbacks = null;
+    if (restoreFocus && field?.isConnected) field.focus({ preventScroll: true });
+    this.cancelHide();
   }
 
   destroy(): void {
-    this.cancelHide();
-    document.removeEventListener('pointerdown', this.onOutsidePointerDown, true);
-    document.removeEventListener('keydown', this.onDocumentKeyDown, true);
+    this.hide();
     this.root.remove();
   }
 

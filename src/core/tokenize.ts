@@ -1,4 +1,5 @@
 import type { WordToken } from './types';
+import { segmenterFor } from './segment';
 
 const WORD_RE = /\S+/g;
 
@@ -17,27 +18,32 @@ export function tokenize(text: string): WordToken[] {
   return tokens;
 }
 
-function wordSegmenter(locale: string): Intl.Segmenter | null {
-  if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') return null;
-  try {
-    return new Intl.Segmenter(locale.replaceAll('_', '-'), { granularity: 'word' });
-  } catch {
-    return new Intl.Segmenter('en', { granularity: 'word' });
-  }
-}
-
 /** Locale-aware word tokens used for thresholds and rewrite detection. */
-export function tokenizeWords(text: string, locale = 'en'): WordToken[] {
-  const segmenter = wordSegmenter(locale);
+export function tokenizeWords(text: string, locale = 'en', parts?: WordToken[]): WordToken[] {
+  const segmenter = segmenterFor(locale, 'word');
   if (!segmenter) return tokenize(text);
   const tokens: WordToken[] = [];
   for (const part of segmenter.segment(text)) {
-    if (!part.isWordLike) continue;
-    tokens.push({ text: part.segment, start: part.index, end: part.index + part.segment.length });
+    if (!part.isWordLike && !parts) continue;
+    const token = { text: part.segment, start: part.index, end: part.index + part.segment.length };
+    parts?.push(token);
+    if (part.isWordLike) tokens.push(token);
   }
   return tokens;
 }
 
-export function countWords(text: string, locale = 'en'): number {
-  return tokenizeWords(text, locale).length;
+/** Stop as soon as a field meets its minimum, even for a very long document. */
+export function countWords(text: string, locale = 'en', limit = Infinity): number {
+  const segmenter = segmenterFor(locale, 'word');
+  let count = 0;
+  if (segmenter) {
+    for (const part of segmenter.segment(text)) {
+      if (part.isWordLike && ++count >= limit) break;
+    }
+  } else {
+    for (const _match of text.matchAll(WORD_RE)) {
+      if (++count >= limit) break;
+    }
+  }
+  return count;
 }

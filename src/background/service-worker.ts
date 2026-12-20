@@ -93,19 +93,19 @@ function runnerConfig(settings: Settings): RunnerConfig {
   };
 }
 
-function runnerConfigKey(settings: Settings): string {
-  return runnerSettingsKey(settings);
-}
+type CheckSource = 'manual' | { origin: string | null };
 
-function checkConfigKey(settings: Settings, origin: string | null): string {
+function checkConfigKey(settings: Settings, source: CheckSource): string {
+  if (source === 'manual') return runnerSettingsKey(settings);
   return JSON.stringify({
     runner: runnerSettingsKey(settings),
-    siteEnabled: isSiteEnabled(settings, origin),
+    siteEnabled: isSiteEnabled(settings, source.origin),
   });
 }
 
-function trackSettingsMutation<T>(operation: Promise<T>): Promise<T> {
+function trackSettingsMutation<T>(mutate: () => Promise<T>): Promise<T> {
   settingsGeneration++;
+  const operation = settingsMutation.then(mutate);
   settingsMutation = operation.then(
     () => undefined,
     () => undefined,
@@ -148,7 +148,7 @@ async function ensureConfigured(settings: Settings): Promise<void> {
 
 async function handleCheck(
   text: string,
-  origin: string | null,
+  source: CheckSource,
   requestId: string,
   startOffset = 0,
   expectedConfigKey?: string,
@@ -156,11 +156,11 @@ async function handleCheck(
   await settingsMutation;
   const generation = settingsGeneration;
   const settings = await loadSettings();
-  const configKey = checkConfigKey(settings, origin);
+  const configKey = checkConfigKey(settings, source);
   if (expectedConfigKey && expectedConfigKey !== configKey) {
     return changedConfigurationResult(text, requestId, configKey);
   }
-  if (!isSiteEnabled(settings, origin)) {
+  if (source !== 'manual' && !isSiteEnabled(settings, source.origin)) {
     return {
       requestId,
       sourceText: text,
@@ -173,7 +173,7 @@ async function handleCheck(
   noteRunnerActivity(true);
   await ensureConfigured(settings);
   await settingsMutation;
-  const latestConfigKey = checkConfigKey(await loadSettings(), origin);
+  const latestConfigKey = checkConfigKey(await loadSettings(), source);
   if (generation !== settingsGeneration || latestConfigKey !== configKey) {
     return changedConfigurationResult(text, requestId, latestConfigKey);
   }
@@ -185,46 +185,7 @@ async function handleCheck(
     startOffset,
   });
   await settingsMutation;
-  const completedConfigKey = checkConfigKey(await loadSettings(), origin);
-  if (generation !== settingsGeneration || completedConfigKey !== configKey) {
-    return changedConfigurationResult(text, requestId, completedConfigKey);
-  }
-  return { ...result, configKey };
-}
-
-/**
- * Corrects arbitrary text for the popup Editor — always allowed (not gated by
- * the per-site rules that apply to on-page checking).
- */
-async function handleCorrect(
-  text: string,
-  requestId: string,
-  startOffset = 0,
-  expectedConfigKey?: string,
-): Promise<CheckResult> {
-  await settingsMutation;
-  const generation = settingsGeneration;
-  const settings = await loadSettings();
-  const configKey = runnerConfigKey(settings);
-  if (expectedConfigKey && expectedConfigKey !== configKey) {
-    return changedConfigurationResult(text, requestId, configKey);
-  }
-  noteRunnerActivity(true);
-  await ensureConfigured(settings);
-  await settingsMutation;
-  const latestConfigKey = runnerConfigKey(await loadSettings());
-  if (generation !== settingsGeneration || latestConfigKey !== configKey) {
-    return changedConfigurationResult(text, requestId, latestConfigKey);
-  }
-  const result = await sendToOffscreen<CheckResult>({
-    type: 'check',
-    target: 'offscreen',
-    requestId,
-    text,
-    startOffset,
-  });
-  await settingsMutation;
-  const completedConfigKey = runnerConfigKey(await loadSettings());
+  const completedConfigKey = checkConfigKey(await loadSettings(), source);
   if (generation !== settingsGeneration || completedConfigKey !== configKey) {
     return changedConfigurationResult(text, requestId, completedConfigKey);
   }
@@ -237,7 +198,7 @@ async function handleCorrectAll(text: string, requestId: string): Promise<CheckR
   let configKey: string | undefined;
   let configRestarts = 0;
   while (true) {
-    const result = await handleCorrect(text, requestId, startOffset, configKey);
+    const result = await handleCheck(text, 'manual', requestId, startOffset, configKey);
     if (result.configurationChanged) {
       if (++configRestarts > 3) throw new Error('Grammar-check settings kept changing.');
       corrections.length = 0;
@@ -266,9 +227,9 @@ async function handleSetupVerify(): Promise<{
   return { ok: true, status };
 }
 
-async function handleWarmup(): Promise<ModelStatus> {
+async function handleWarmup(source?: { origin: string | null }): Promise<ModelStatus> {
   const settings = await loadSettings();
-  if (!settings.enabled) {
+  if (!settings.enabled || (source && !isSiteEnabled(settings, source.origin))) {
     return { state: 'disabled', progress: 0, modelId: '', device: 'unknown' };
   }
   noteRunnerActivity(false);
@@ -325,16 +286,9 @@ async function syncRunnerAfterSettings(
     return;
   }
 
-  if (patch.enabled === true) {
-    lastStatus = { state: 'idle', progress: 0, modelId: '', device: 'unknown' };
-    await handleWarmup();
-    return;
-  }
-
-  if (affectsRunner(patch)) {
-    // Queue disposal behind active inference/download work. Closing the whole
-    // document here could destroy a newly accepted first-run download.
-    await suspendExistingRunner();
+  if (patch.enabled === true || affectsRunner(patch)) {
+    // setConfig serializes behind active work and keeps local weights for a
+    // language-only change. Only disabling needs an unconditional suspension.
     lastStatus = { state: 'idle', progress: 0, modelId: '', device: 'unknown' };
     await handleWarmup();
   }
@@ -448,6 +402,7 @@ async function handleModelsList(): Promise<ModelInfo[]> {
       description: preset.description,
       approxDownloadMB: preset.approxDownloadMB,
       requiresWebGPU: preset.requiresWebGPU ?? false,
+      compatible: !preset.requiresWebGPU || cachePreference !== 'wasm',
       cached: Boolean(currentCacheInfo?.cached) || legacyCacheInfo.some((info) => info?.cached),
       partial: Boolean(currentCacheInfo?.partial) || legacyCacheInfo.some((info) => info?.partial),
       updateAvailable: !currentCacheInfo?.cached && legacyCacheInfo.some((info) => info?.cached),
@@ -567,7 +522,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     }
     case 'warmup': {
-      handleWarmup()
+      handleWarmup({ origin: originOf(sender.url) ?? originOf(sender.tab?.url) })
         .then(sendResponse)
         .catch((error: unknown) => {
           log.error('Warmup failed.', error);
@@ -587,7 +542,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     case 'models:list': {
       handleModelsList()
         .then(sendResponse)
-        .catch(() => sendResponse([]));
+        .catch((error: unknown) => {
+          log.error('Could not list local models.', error);
+          sendResponse({ error: error instanceof Error ? error.message : String(error) });
+        });
       return true;
     }
     case 'models:download': {
@@ -626,28 +584,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         );
       return true;
     }
-    case 'check': {
-      const { text, requestId, startOffset, configKey } = message;
-      // Sender metadata is supplied by Chrome and cannot be spoofed by a page.
-      // Opaque about:blank/srcdoc frames inherit the top tab's governing origin.
-      const origin = originOf(sender.url) ?? originOf(sender.tab?.url);
-      handleCheck(text, origin, requestId, startOffset, configKey)
-        .then(sendResponse)
-        .catch((error: unknown) => {
-          sendResponse({
-            requestId,
-            sourceText: text,
-            corrections: [],
-            nextOffset: startOffset ?? 0,
-            complete: true,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        });
-      return true;
-    }
+    case 'check':
     case 'correct': {
       const { text, requestId, startOffset, configKey } = message;
-      handleCorrect(text, requestId, startOffset, configKey)
+      // Only the popup may send 'correct'. Automatic checks inherit a site
+      // from Chrome's sender metadata, including for about:blank editor frames.
+      const source =
+        message.type === 'correct'
+          ? 'manual'
+          : { origin: originOf(sender.url) ?? originOf(sender.tab?.url) };
+      handleCheck(text, source, requestId, startOffset, configKey)
         .then(sendResponse)
         .catch((error: unknown) => {
           sendResponse({
@@ -668,13 +614,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     }
     case 'settings:set': {
-      const operation = trackSettingsMutation(
-        saveSettings(message.patch).then(async (settings) => {
-          await syncRunnerAfterSettings(settings, message.patch);
-          return settings;
-        }),
-      );
-      operation.then(sendResponse).catch(() => sendResponse(null));
+      const operation = trackSettingsMutation(async () => {
+        const settings = await saveSettings(message.patch);
+        await syncRunnerAfterSettings(settings, message.patch);
+        return settings;
+      });
+      operation.then(sendResponse).catch((error: unknown) => {
+        log.error('Could not update settings.', error);
+        sendResponse(null);
+      });
       return true;
     }
     case 'editor:draft:get': {
@@ -919,13 +867,11 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === CONTEXT_MENU_TOGGLE) {
     const origin = originOf(tab?.url);
     if (!origin) return;
-    void trackSettingsMutation(
-      (async () => {
-        const settings = await loadSettings();
-        const enabled = isSiteEnabled(settings, origin);
-        await saveSettings(setSiteEnabled(settings, origin, !enabled));
-      })(),
-    ).catch((error: unknown) => log.error('Could not toggle checking for this site.', error));
+    void trackSettingsMutation(async () => {
+      const settings = await loadSettings();
+      const enabled = isSiteEnabled(settings, origin);
+      await saveSettings(setSiteEnabled(settings, origin, !enabled));
+    }).catch((error: unknown) => log.error('Could not toggle checking for this site.', error));
   }
 });
 

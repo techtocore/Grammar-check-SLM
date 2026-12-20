@@ -4,6 +4,7 @@ import {
   isSiteEnabled,
   loadSettings,
   normalizeSettings,
+  parseSiteList,
   runnerSettingsKey,
   saveSettings,
   setSiteEnabled,
@@ -99,6 +100,22 @@ describe('settings normalization', () => {
   it('normalizes origins when toggling a site', () => {
     const patch = setSiteEnabled(DEFAULT_SETTINGS, 'https://EXAMPLE.com/path', false);
     expect(patch).toEqual({ denylist: ['https://example.com'], siteMode: 'denylist' });
+  });
+
+  it('does not silently lose a restriction from an invalid list in Settings', () => {
+    expect(() => parseSiteList('https://one.example\n\nwrong')).toThrow('Line 3');
+    expect(() => parseSiteList('chrome://settings')).toThrow('Line 1');
+    expect(parseSiteList('https://one.example/page\nhttps://ONE.example\n file:///demo ')).toEqual([
+      'https://one.example',
+      'file://',
+    ]);
+  });
+
+  it('keeps stored model choice consistent with WASM-only acceleration in either order', () => {
+    const model = 'qwen3.5-0.8b';
+    const device = 'wasm';
+    expect(normalizeSettings({ model }, normalizeSettings({ device })).model).toBe('auto');
+    expect(normalizeSettings({ device }, normalizeSettings({ model })).model).toBe('auto');
   });
 
   it('fails closed when settings storage cannot be read', async () => {

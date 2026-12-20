@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Keyboard access to inline suggestions with **Alt+Shift+G** and **Esc**, and a
+  scrolling example on the local demo page.
+- A **Show changes** toggle for reading plain corrected text and a two-pane
+  full-page editor on wider screens.
+- Inline validation for language tags, word thresholds, and site lists.
+
+### Changed
+
+- Stream sentence chunks per pass, reuse segmenters and sentence-relative
+  edits, and calculate edit distances only over the changed middle of the text.
+- Map rich text by text node rather than character. Measure input suggestions
+  against one isolated layout and skip scroll work for fields without marks.
+- Share light, dark, high-contrast, and reduced-motion styles across the editor
+  and Settings. Update download progress without rebuilding the entire model list.
+- Run non-DOM tests in Node and verify that packaged extension entry points
+  and shared styles are present and nonempty.
+
+### Fixed
+
+- Clip input underlines to the visible field, including wrapped and scrolled
+  suggestions. Reject stale insertions and changes to newly protected editors.
+- Skip sensitive autocomplete fields, defer checks during text composition,
+  and resume checking a focused field when its field type or site is re-enabled.
+- Keep right-click selections temporary, preserve selection whitespace, and
+  prevent expanding an untouched popup from overwriting another window's draft.
+- Stop cancelled model loads without trying other quantizations, release a
+  deleted model's active session, and avoid invalidating completed downloads.
+- Verify the actual subject-verb correction during setup and report empty model
+  responses, cache errors, and clipboard failures instead of claiming success.
+
 ## [1.2.1] — 2026-10-04
 
 ### Changed

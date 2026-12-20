@@ -46,7 +46,7 @@ declare global {
   interface LanguageModelStatic {
     availability(options?: LanguageModelCreateOptions): Promise<LanguageModelAvailability>;
     create(options?: LanguageModelCreateOptions): Promise<LanguageModelSession>;
-    params(): Promise<LanguageModelParams | null>;
+    params?(): Promise<LanguageModelParams | null>;
   }
 
   var LanguageModel: LanguageModelStatic | undefined;

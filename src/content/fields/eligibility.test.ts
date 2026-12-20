@@ -20,4 +20,24 @@ describe('fieldKindFor', () => {
     const textarea = document.createElement('textarea');
     expect(fieldKindFor(textarea, { ...DEFAULT_SETTINGS, checkTextInputs: false })).toBeNull();
   });
+
+  it.each([
+    'current-password',
+    'new-password',
+    'one-time-code',
+    'billing cc-number',
+    'section-c cc-csc',
+  ])('skips sensitive text inputs marked %s', (value) => {
+    const field = document.createElement('input');
+    field.setAttribute('autocomplete', value);
+    expect(fieldKindFor(field, DEFAULT_SETTINGS)).toBeNull();
+  });
+
+  it('recognizes a disabled parent fieldset', () => {
+    const parent = document.createElement('fieldset');
+    const field = document.createElement('textarea');
+    parent.append(field);
+    parent.disabled = true;
+    expect(fieldKindFor(field, DEFAULT_SETTINGS)).toBeNull();
+  });
 });

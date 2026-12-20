@@ -1,7 +1,7 @@
 import { isBackgroundSender, isContentMessage, type ContentMessage } from '../shared/messages';
 import { createLogger } from '../shared/logger';
 import { replaceContentEditableRange } from './fields/contenteditable-edit';
-import { isTextInput } from './fields/eligibility';
+import { deepActiveElement, isEditableTextInput, isTextInput } from './fields/eligibility';
 import { replaceTextInputRange } from './fields/text-input-edit';
 
 const log = createLogger('content');
@@ -93,8 +93,14 @@ function showCopyToast(corrected: string): void {
   copyBtn.className = 'gcslm-toast-btn';
   copyBtn.textContent = 'Copy';
   copyBtn.addEventListener('click', () => {
+    if (!navigator.clipboard) {
+      label.textContent = 'Clipboard unavailable on this page';
+      copyBtn.remove();
+      return;
+    }
     navigator.clipboard.writeText(corrected).then(
       () => {
+        if (!copyBtn.isConnected) return;
         copyBtn.textContent = 'Copied!';
         hideToast(1200);
       },
@@ -105,12 +111,6 @@ function showCopyToast(corrected: string): void {
   });
   node.append(label, copyBtn);
   hideToast(8000);
-}
-
-function deepActiveElement(): Element | null {
-  let active: Element | null = document.activeElement;
-  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
-  return active;
 }
 
 function editableHost(node: Node): HTMLElement | null {
@@ -143,6 +143,15 @@ function captureSelection(original: string): SelectionSnapshot | null {
   return { kind: 'range', range, host, hostText: host?.textContent ?? null };
 }
 
+// Chrome can omit leading/trailing whitespace from context-menu selectionText.
+function withSelectionSpacing(selected: string, corrected: string): string {
+  return (
+    selected.slice(0, selected.length - selected.trimStart().length) +
+    corrected.trim() +
+    selected.slice(selected.trimEnd().length)
+  );
+}
+
 /**
  * Replaces the current selection with `corrected`. Returns 'replaced' when it
  * landed in an editable field, 'noneditable' for read-only text (copy instead),
@@ -157,11 +166,20 @@ function replaceSelection(
 
   if (snapshot.kind === 'field') {
     const { field, start, end, value } = snapshot;
-    if (!field.isConnected || field.value !== value) return 'stale';
-    if (field.value.slice(start, end).trim() !== original.trim()) return 'stale';
-    if (!isTextInput(field)) return 'stale';
-    if (field.readOnly || field.disabled) return 'noneditable';
-    if (!replaceTextInputRange(field, start, end, value.slice(start, end), corrected, true)) {
+    if (!field.isConnected || !isTextInput(field) || field.value !== value) return 'stale';
+    const selected = value.slice(start, end);
+    if (selected.trim() !== original.trim()) return 'stale';
+    if (!isEditableTextInput(field)) return 'noneditable';
+    if (
+      !replaceTextInputRange(
+        field,
+        start,
+        end,
+        selected,
+        withSelectionSpacing(selected, corrected),
+        true,
+      )
+    ) {
       return 'stale';
     }
     field.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
@@ -182,7 +200,9 @@ function replaceSelection(
     current.endContainer === range.endContainer &&
     current.endOffset === range.endOffset;
   if (!selectionUnchanged) return 'stale';
-  return replaceContentEditableRange(host, range, corrected) ? 'replaced' : 'stale';
+  return replaceContentEditableRange(host, range, withSelectionSpacing(range.toString(), corrected))
+    ? 'replaced'
+    : 'stale';
 }
 
 function handleResult(message: CorrectResult): void {

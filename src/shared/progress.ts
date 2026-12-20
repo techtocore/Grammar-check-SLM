@@ -4,5 +4,6 @@ export function progressPercentage(
 ): number {
   const ratio =
     event.lengthComputable && event.total > 0 ? event.loaded / event.total : event.loaded;
+  if (!Number.isFinite(ratio)) return 0;
   return Math.min(100, Math.max(0, Math.round(ratio * 100)));
 }

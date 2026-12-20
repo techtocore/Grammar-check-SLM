@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { buildDomText, resolveRange, applyDomEdit } from './dom-text';
+import { buildDomText, resolveRange, applyDomEdit, domOffsetForPoint } from './dom-text';
 
 function makeRoot(html: string): HTMLElement {
   const root = document.createElement('div');
@@ -17,8 +17,8 @@ describe('buildDomText', () => {
   it('extracts flat text from a single text node', () => {
     const dom = buildDomText(makeRoot('I has a cat'));
     expect(dom.text).toBe('I has a cat');
-    expect(dom.positions).toHaveLength(11);
-    expect(dom.positions[0]).not.toBeNull();
+    expect(dom.runs).toHaveLength(1);
+    expect(domOffsetForPoint(dom, dom.root.firstChild!, 7)).toBe(7);
   });
 
   it('joins inline elements within one block without separators', () => {
@@ -39,7 +39,8 @@ describe('buildDomText', () => {
   it('keeps protected tokens as read-only context', () => {
     const dom = buildDomText(makeRoot('Hello <span contenteditable="false">@alice</span> today'));
     expect(dom.text).toBe('Hello @alice today');
-    expect(dom.positions.slice(6, 12).every((position) => position?.readonly)).toBe(true);
+    expect(resolveRange(dom, 6, 12)).toBeNull();
+    expect(resolveRange(dom, 13, 18)?.toString()).toBe('today');
   });
 
   it('excludes non-rendered subtrees', () => {
@@ -71,6 +72,18 @@ describe('resolveRange', () => {
     const range = resolveRange(dom, 2, 2);
     expect(range).not.toBeNull();
     expect(range!.collapsed).toBe(true);
+  });
+
+  it('maps text and element carets on either side of a line break', () => {
+    const root = makeRoot('<b>one</b><br><i>two</i>');
+    const dom = buildDomText(root);
+    expect(domOffsetForPoint(dom, root, 2)).toBe(4);
+    expect(domOffsetForPoint(dom, root.lastChild!.firstChild!, 2)).toBe(6);
+    expect(resolveRange(dom, 3, 3)?.startContainer).toBe(root.firstChild!.firstChild);
+    expect(resolveRange(dom, 4, 4)?.startContainer).toBe(root.lastChild!.firstChild);
+    expect(resolveRange(dom, 2, 5)).toBeNull();
+    expect(resolveRange(dom, -1, 2)).toBeNull();
+    expect(resolveRange(dom, 7, 8)).toBeNull();
   });
 });
 
@@ -115,6 +128,14 @@ describe('applyDomEdit', () => {
     const dom = buildDomText(root);
     expect(applyDomEdit(dom, 2, 5, 'XXX', 'have')).toBe(false);
     expect(root.textContent).toBe('I has a cat');
+  });
+
+  it('rejects a stale snapshot even when the mutated text has the same length', () => {
+    const root = makeRoot('I has a cat');
+    const dom = buildDomText(root);
+    root.firstChild!.nodeValue = 'I own a cat';
+    expect(applyDomEdit(dom, 2, 5, 'has', 'have')).toBe(false);
+    expect(root.textContent).toBe('I own a cat');
   });
 
   it('refuses edits that cross a protected contenteditable token', () => {

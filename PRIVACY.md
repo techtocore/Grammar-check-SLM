@@ -1,6 +1,6 @@
 # Privacy Policy — Grammar Check SLM
 
-**Last updated: August 25, 2026**
+**Last updated: December 19, 2026**
 
 Grammar Check SLM ("the extension") is a privacy-first browser extension that
 checks and corrects grammar, spelling, and punctuation **entirely on your own
@@ -21,19 +21,39 @@ does and does not do with your data.
 
 ### Text you are editing
 
-When grammar checking is enabled for a site, the extension reads the text you
-type or paste into editable fields (rich-text editors, `<textarea>`, and text
-`<input>` elements) so it can check it. This text is processed **only in
+When automatic checking is enabled for a site, the extension reads the text in
+eligible fields you focus (rich-text editors, `<textarea>`, and text `<input>`
+elements), including text already present in the field. It skips password,
+disabled, and read-only fields, and text controls marked for password,
+one-time-code, or payment card autofill. These checks depend on how a page
+labels its fields. Use site rules or pause website checks if you do not want
+the extension to read a particular site's writing fields.
+
+The extension processes this text **only in
 memory, on your device**, and is passed to an on-device language model to
 produce corrections. Text read from website fields is:
 
 - **Never** sent to the developer.
 - **Never** sent to any third-party server for correction.
-- **Never** stored persistently by automatic website checking. A bounded
-  in-memory cache of recent results is kept only to avoid re-checking unchanged
-  sentences. It can remain while the offscreen model runner is active and is
-  cleared when the runner is disabled, reconfigured, closed, or the browser
-  session ends.
+- **Never** stored persistently by automatic website checking. The page script
+  keeps temporary field and suggestion data for displaying and applying edits.
+  A bounded in-memory cache in the model runner avoids re-checking unchanged
+  sentences. It is cleared when checking is disabled, the model or language
+  changes, or the runner is released.
+
+### Text selected from the context menu
+
+Choosing **Correct grammar of …** explicitly checks the selection even when
+automatic website checks are off. The extension can replace text in an editable
+field on the page. Like any text you enter on a website, changes in that field
+are visible to the site.
+
+For a read-only selection, the extension can use `chrome.storage.session` to
+pass the selected text to the popup. This is in-memory browser session storage,
+not the saved editor draft. The popup removes handoffs when it reads them and
+ignores ones older than 15 seconds. A handoff not picked up by the popup can
+remain in session storage until the next pickup or the end of the browser
+session. Temporary selections and their results do not overwrite your draft.
 
 ### Built-in editor drafts
 
@@ -46,22 +66,27 @@ draft. The draft:
 - Stays only on this device and is never synced or transmitted.
 - Is replaced as you continue editing.
 - Is cleared when you click **Clear** in the editor or uninstall the extension.
+  Clearing retains ordering metadata, not the draft text, so late writes cannot
+  restore an older draft.
 
 ### Settings
 
 Your preferences (enabled state, chosen engine/model, typing delay, per-site
 allow/deny lists, and field toggles) are stored **locally** on your device using
 `chrome.storage.local`. They are not transmitted anywhere and are not synced to
-any account. The extension also stores one local timestamp, updated at most once
+any account. A local flag records whether first-time setup still needs to finish.
+The extension also stores one local timestamp, normally updated at most once
 per hour, indicating when grammar checking was last used. It contains no page,
 text, or site information and is used only to decide whether a cached model
 should be prepared during a future browser-idle window.
 
 ### Downloaded model files
 
-If you use a local model, the extension downloads the model's weight files from
-the **Hugging Face** model hub (`huggingface.co` and its CDN) the first time
-that model is used, and caches them locally for offline use. This request
+On first installation, Settings starts downloading the recommended local model
+from the **Hugging Face** model hub (`huggingface.co` and its CDN). The extension
+caches model files and completion markers locally for offline use. Choosing a
+different model or acceleration mode, updating a model, or checking after files
+have been removed may require another download. This request
 downloads model files only — **no text you are editing and no personal
 information is included** in it. Chrome's built-in AI (Gemini Nano) is provided
 by your browser and requires no download from the extension.
@@ -75,9 +100,8 @@ by the browser, not by this extension.
 
 ### Clipboard
 
-The extension writes text to your clipboard **only when you explicitly ask it
-to** — for example, by clicking a "Copy" button or accepting a correction for
-read-only text. It never reads your clipboard.
+The extension writes text to your clipboard **only when you press a copy
+button**. It never reads your clipboard.
 
 ## Permissions and why they are needed
 

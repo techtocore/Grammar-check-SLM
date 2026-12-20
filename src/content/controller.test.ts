@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Correction } from '../core/types';
 import { DEFAULT_SETTINGS } from '../shared/settings';
 import type { FieldAdapter, FieldHandlers } from './fields/types';
-import type { Tooltip, TooltipCallbacks } from './tooltip';
+import { Tooltip, type TooltipCallbacks } from './tooltip';
 import { FieldController } from './controller';
+import { TextInputAdapter } from './fields/text-input-adapter';
+import { FieldRegistry } from './registry';
 
 describe('FieldController', () => {
   afterEach(() => {
@@ -153,6 +155,114 @@ describe('FieldController', () => {
     expect(sendMessage).not.toHaveBeenCalled();
     controller.destroy();
   });
+
+  it('waits for IME composition to end and coalesces the final input', async () => {
+    vi.useFakeTimers();
+    const field = document.createElement('textarea');
+    field.value = 'I has a cat.';
+    document.body.append(field);
+    const sendMessage = vi.fn((_message: { type: string }) =>
+      Promise.resolve({ sourceText: field.value, corrections: [], complete: true }),
+    );
+    vi.stubGlobal('chrome', { runtime: { id: 'extension', sendMessage } });
+    const controller = new FieldController(
+      new TextInputAdapter(field),
+      DEFAULT_SETTINGS,
+      new Tooltip(),
+    );
+    field.dispatchEvent(new CompositionEvent('compositionstart'));
+    field.dispatchEvent(new InputEvent('input', { isComposing: true }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(sendMessage).not.toHaveBeenCalled();
+    field.dispatchEvent(new CompositionEvent('compositionend'));
+    field.dispatchEvent(new InputEvent('input'));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(sendMessage.mock.calls.filter(([message]) => message.type === 'check')).toHaveLength(1);
+    controller.destroy();
+  });
+
+  it('resumes a focused field after re-enabling, then removes it when a shadow field becomes sensitive', async () => {
+    vi.useFakeTimers();
+    const host = document.createElement('div');
+    document.body.append(host);
+    const field = document.createElement('input');
+    field.value = 'I has a cat.';
+    host.attachShadow({ mode: 'open' }).append(field);
+    field.focus();
+    const sendMessage = vi
+      .fn()
+      .mockResolvedValue({ sourceText: field.value, corrections: [], complete: true });
+    vi.stubGlobal('chrome', { runtime: { id: 'extension', sendMessage } });
+    const registry = new FieldRegistry(DEFAULT_SETTINGS, new Tooltip());
+    try {
+      registry.updateSettings(DEFAULT_SETTINGS, true);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(sendMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'check', text: field.value }),
+      );
+      registry.updateSettings({ ...DEFAULT_SETTINGS, checkTextInputs: false }, true);
+      expect(document.querySelector('.gcslm-overlay')).toBeNull();
+      registry.updateSettings(DEFAULT_SETTINGS, true);
+      expect(document.querySelector('.gcslm-overlay')).not.toBeNull();
+      field.setAttribute('autocomplete', 'one-time-code');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(document.querySelector('.gcslm-overlay')).toBeNull();
+    } finally {
+      registry.stop();
+    }
+  });
+
+  it.each([false, true])(
+    'supports keyboard acceptance without a duplicate check or a stale insertion (changed: %s)',
+    async (changed) => {
+      vi.useFakeTimers();
+      const field = document.createElement('textarea');
+      field.value = 'I a student.';
+      document.body.append(field);
+      field.focus();
+      const correction: Correction = {
+        kind: 'insert',
+        start: 2,
+        end: 2,
+        original: '',
+        suggestion: 'am ',
+      };
+      const check = vi.fn((text: string) => ({
+        sourceText: text,
+        corrections: text === 'I a student.' ? [correction] : [],
+        complete: true,
+      }));
+      const sendMessage = vi.fn((message: { type: string; text: string }) =>
+        Promise.resolve(message.type === 'check' ? check(message.text) : {}),
+      );
+      vi.stubGlobal('chrome', { runtime: { id: 'extension', sendMessage } });
+      const adapter = new TextInputAdapter(field);
+      vi.spyOn(adapter, 'correctionRects').mockReturnValue([
+        { correction, rect: new DOMRect(5, 5, 4, 16) },
+      ]);
+      const tooltip = new Tooltip();
+      const controller = new FieldController(adapter, DEFAULT_SETTINGS, tooltip);
+      await vi.advanceTimersByTimeAsync(400);
+      const open = () =>
+        field.dispatchEvent(
+          new KeyboardEvent('keydown', { code: 'KeyG', altKey: true, shiftKey: true }),
+        );
+      open();
+      const button = document.querySelector<HTMLButtonElement>('.gcslm-btn-accept')!;
+      expect(document.activeElement).toBe(button);
+      button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(document.activeElement).toBe(field);
+      open();
+      if (changed) field.value = 'A fresh draft.';
+      button.click();
+      expect(field.value).toBe(changed ? 'A fresh draft.' : 'I am a student.');
+      expect(document.activeElement).toBe(field);
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(check).toHaveBeenCalledTimes(changed ? 1 : 2);
+      controller.destroy();
+      tooltip.destroy();
+    },
+  );
 
   it('checks subsequent bounded passes and merges their corrections', async () => {
     vi.useFakeTimers();

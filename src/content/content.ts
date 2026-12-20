@@ -52,7 +52,7 @@ async function main(): Promise<void> {
 
   const settings = await loadSettings();
   const tooltip = new Tooltip();
-  const registry = new FieldRegistry(settings, tooltip, origin);
+  const registry = new FieldRegistry(settings, tooltip);
 
   if (isSiteEnabled(settings, origin)) registry.start();
 

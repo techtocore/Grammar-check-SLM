@@ -149,6 +149,21 @@ describe('editor draft storage', () => {
     await expect(loadEditorDraft()).resolves.toEqual({ text: 'Full-page edit' });
   });
 
+  it('does not replace a draft when two windows allocate the same timestamp', async () => {
+    installStorage();
+    await saveEditorDraft({
+      sourceId: 'expanded',
+      sequence: 1,
+      revision: 100,
+      draft: { text: 'Keep me.' },
+    });
+    await expect(clearEditorDraft('popup', 1, 100)).resolves.toEqual({
+      applied: false,
+      revision: 100,
+    });
+    await expect(loadEditorDraft()).resolves.toEqual({ text: 'Keep me.' });
+  });
+
   it('attaches results only to the exact saved text revision', async () => {
     installStorage();
     const corrections = [

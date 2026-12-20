@@ -14,6 +14,12 @@ const MODEL_ID = 'onnx-community/Qwen3-0.6B-ONNX';
 describe('model cache completion markers', () => {
   beforeEach(() => vi.unstubAllGlobals());
 
+  it('distinguishes a storage failure from an empty or deleted cache', async () => {
+    vi.stubGlobal('caches', { open: vi.fn().mockRejectedValue(new Error('Cache unavailable')) });
+    await expect(listModelCacheInfo([MODEL_ID])).rejects.toThrow('Cache unavailable');
+    await expect(deleteModelCache(MODEL_ID)).rejects.toThrow('Cache unavailable');
+  });
+
   it('does not report partial downloads as cached', async () => {
     const urls = new Set([`https://huggingface.co/${MODEL_ID}/resolve/main/onnx/model_q4.onnx`]);
     const requestUrl = (request: RequestInfo | URL): string => {

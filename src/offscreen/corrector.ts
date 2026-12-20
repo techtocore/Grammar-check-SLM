@@ -1,8 +1,8 @@
-import { segmentSentences, splitLongSentence } from '../core/segment';
-import { assembleCorrections } from '../core/corrections';
+import { sentenceChunks } from '../core/segment';
+import { offsetEdits, sentenceEdits } from '../core/corrections';
 import { cleanModelOutput } from '../core/prompt';
 import { LRUCache } from '../core/cache';
-import type { Sentence } from '../core/types';
+import type { Correction, Edit, Sentence } from '../core/types';
 import type {
   CorrectionBatch,
   LoadPolicy,
@@ -40,7 +40,6 @@ interface DownloadOperation {
 
 interface LoadOperation {
   abortable: boolean;
-  cacheOnly: boolean;
   promise: Promise<void>;
 }
 
@@ -93,7 +92,7 @@ export class Corrector {
   private loadFailedAt = 0;
   private cacheGeneration = 0;
   private lastActivityAt = 0;
-  private readonly cache = new LRUCache<string, string>(1000);
+  private readonly cache = new LRUCache<string, readonly Edit[]>(1000);
   private readonly downloadStatuses = new Map<string, ModelDownloadStatus>();
   private readonly downloadStatusOwners = new Map<string, string>();
   private readonly downloadOperations = new Map<string, DownloadOperation>();
@@ -181,15 +180,14 @@ export class Corrector {
         prev.backend !== config.backend ||
         prev.model !== config.model ||
         prev.device !== config.device;
-      // The Chrome Prompt API bakes the language into the session at load time,
-      // so a language change needs a session rebuild. Transformers reads the
-      // language per request and can keep its loaded weights.
+      // Only Chrome AI bakes the language into the session, but both backends
+      // use it for word alignment and rewrite detection.
       const languageChanged = !!prev && prev.language !== config.language;
       const needsReload = coreChanged || (languageChanged && this.status.device === 'built-in');
       this.config = config;
+      if (languageChanged) this.cache.clear();
       if (needsReload) {
         this.loadFailedAt = 0;
-        this.cache.clear();
         await this.dispose();
       }
     });
@@ -203,11 +201,12 @@ export class Corrector {
     const backend = this.backend;
     this.backend = null;
     this.loadPromise = null;
+    this.cache.clear();
     if (backend) {
       try {
         await backend.dispose();
-      } catch {
-        /* ignore */
+      } catch (error) {
+        log.warn('Could not release the model session.', error);
       }
     }
     // Only fall back to "idle" if nothing newer has taken over while we were
@@ -248,7 +247,6 @@ export class Corrector {
 
       const operation: LoadOperation = {
         abortable,
-        cacheOnly: policy.cacheOnly === true,
         promise: Promise.resolve(),
       };
       operation.promise = this.load(policy);
@@ -292,37 +290,31 @@ export class Corrector {
       if (requestedCacheGeneration !== this.cacheGeneration) {
         throw new Error('Grammar check cancelled because the model runner changed.');
       }
-      await this.ensureLoaded();
       const config = this.config;
-      if (!config) return { corrections: [], nextOffset: text.length, complete: true };
+      if (!config) throw new Error('Runner is not configured');
 
       const offset = Math.min(Math.max(0, startOffset), text.length);
       const sentences: Sentence[] = [];
       let hasMore = false;
-      for (const relative of segmentSentences(text.slice(offset), config.language)) {
-        const sentence: Sentence = {
-          text: relative.text,
-          start: relative.start + offset,
-          end: relative.end + offset,
-        };
-        for (const chunk of splitLongSentence(sentence, MAX_SENTENCE_LEN)) {
-          if (sentences.length >= MAX_SENTENCES_PER_PASS) {
-            hasMore = true;
-            break;
-          }
-          sentences.push(chunk);
+      for (const chunk of sentenceChunks(text, config.language, MAX_SENTENCE_LEN, offset)) {
+        if (sentences.length === MAX_SENTENCES_PER_PASS) {
+          hasMore = true;
+          break;
         }
-        if (hasMore) break;
+        sentences.push(chunk);
       }
 
-      const corrected: string[] = [];
-      const cacheGeneration = requestedCacheGeneration;
+      const corrections: Correction[] = [];
       for (const sentence of sentences) {
-        corrected.push(await this.correctSentence(sentence.text, cacheGeneration));
+        // A single extended grapheme can exceed the model's entire input budget.
+        if (sentence.text.length < 2 || sentence.text.length > MAX_SENTENCE_LEN) continue;
+        const edits = await this.correctSentence(
+          sentence.text,
+          config.language,
+          requestedCacheGeneration,
+        );
+        corrections.push(...offsetEdits(edits, sentence.start));
       }
-      const corrections = assembleCorrections(text, sentences, corrected, {
-        locale: config.language,
-      });
       const nextOffset = hasMore ? (sentences.at(-1)?.end ?? text.length) : text.length;
       log.debug(
         `Corrected ${sentences.length} segment(s) → ${corrections.length} suggestion(s)` +
@@ -489,8 +481,10 @@ export class Corrector {
     this.downloadStatusOwners.delete(preset.modelId);
     this.downloadStatuses.delete(preset.modelId);
     return this.runExclusive(async () => {
+      const cacheIds = modelCacheIds(preset);
+      if (cacheIds.includes(this.status.modelId)) await this.dispose();
       let deleted = 0;
-      for (const cacheId of modelCacheIds(preset)) {
+      for (const cacheId of cacheIds) {
         deleted += await deleteModelCache(cacheId);
       }
       return deleted;
@@ -536,6 +530,13 @@ export class Corrector {
 
   private setDownloadStatus(operationKey: string, status: ModelDownloadStatus): void {
     if (this.downloadStatusOwners.get(status.modelId) !== operationKey) return;
+    const previous = this.downloadStatuses.get(status.modelId);
+    if (
+      previous?.state === 'downloading' &&
+      status.state === 'downloading' &&
+      previous.progress === status.progress
+    )
+      return;
     this.downloadStatuses.set(status.modelId, status);
     broadcastDownload(status);
   }
@@ -586,9 +587,10 @@ export class Corrector {
             },
             { ...policy, signal: controller.signal },
           );
-          if (generation !== this.loadGeneration) {
+          if (generation !== this.loadGeneration || controller.signal.aborted) {
             await backend.dispose();
-            return; // superseded by a config change
+            if (generation === this.loadGeneration) await this.dispose();
+            return;
           }
           this.backend = backend;
           this.loadFailedAt = 0;
@@ -603,7 +605,8 @@ export class Corrector {
           return;
         } catch (error) {
           lastError = error;
-          if (error instanceof BackendNotReadyError) log.info(error.message);
+          if (controller.signal.aborted || error instanceof BackendNotReadyError)
+            log.info('Backend load skipped.', error);
           else {
             unexpectedError = error;
             log.warn('Backend load failed; trying the next option.', error);
@@ -658,17 +661,23 @@ export class Corrector {
     });
   }
 
-  private async correctSentence(sentence: string, cacheGeneration: number): Promise<string> {
+  private async correctSentence(
+    sentence: string,
+    locale: string,
+    cacheGeneration: number,
+  ): Promise<readonly Edit[]> {
     const cached = this.cache.get(sentence);
     if (cached !== undefined) return cached;
 
+    await this.ensureLoaded();
     const backend = this.backend;
-    if (!backend) return sentence;
+    if (!backend) throw new Error('The grammar model did not become ready.');
 
     const raw = await backend.generate(sentence);
-    const cleaned = cleanModelOutput(raw, sentence);
-    if (cacheGeneration === this.cacheGeneration) this.cache.set(sentence, cleaned);
-    return cleaned;
+    if (!raw.trim()) throw new Error('The grammar model returned no text. Try again.');
+    const edits = sentenceEdits(sentence, cleanModelOutput(raw, sentence), { locale });
+    if (cacheGeneration === this.cacheGeneration) this.cache.set(sentence, edits);
+    return edits;
   }
 
   /** Serializes access to the backend so requests never overlap. */
