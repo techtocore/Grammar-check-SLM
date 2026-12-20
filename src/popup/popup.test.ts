@@ -44,6 +44,8 @@ async function openEditor(pending = false, expanded = false) {
       case 'editor:draft:clear':
       case 'editor:draft:result':
         return Promise.resolve({ ok: true, applied: true });
+      case 'check:cancel':
+        return Promise.resolve({ cancelled: true });
       case 'correct':
         return Promise.resolve({
           sourceText: message.text,
@@ -113,6 +115,32 @@ describe('built-in editor', () => {
     const { messages } = await openEditor(true, true);
     expect(input().value).toBe(draft);
     expect(messages()).not.toContain('pending:take');
+  });
+
+  it('cancels the active pass on Clear and does not persist a late result', async () => {
+    const { sendMessage, messages } = await openEditor();
+    let finish: ((value: unknown) => void) | undefined;
+    sendMessage.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    click('editor-correct');
+    await vi.advanceTimersByTimeAsync(0);
+    const request = sendMessage.mock.calls.at(-1)?.[0];
+    if (request?.type !== 'correct') throw new Error('Expected an editor request');
+    click('editor-clear');
+    expect(sendMessage).toHaveBeenCalledWith({
+      type: 'check:cancel',
+      target: 'background',
+      requestId: request.requestId,
+    });
+    finish?.({ sourceText: draft, corrections: [], complete: true, configKey });
+    await vi.advanceTimersByTimeAsync(800);
+    expect(messages()).not.toContain('editor:draft:result');
+    expect(document.getElementById('editor-result')?.hidden).toBe(true);
+    expect(input().value).toBe('');
   });
 
   it('checks once, saves the matching result and copies only corrected text in either view', async () => {

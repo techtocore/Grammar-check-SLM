@@ -149,7 +149,59 @@ describe('Corrector', () => {
 
     const secondPass = await corrector.correct(corrected);
     expect(secondPass.corrections).toEqual([]);
-    expect(generate).toHaveBeenCalledWith('How are you doing?');
+    expect(generate.mock.calls.map(([text]) => text)).toEqual([
+      'How is you doing?',
+      'How are you doing?',
+    ]);
+  });
+
+  it('stops a superseded pass and skips queued stale text without poisoning the cache', async () => {
+    const active = new AbortController();
+    const queued = new AbortController();
+    const generate = vi
+      .fn<Backend['generate']>()
+      .mockImplementationOnce(
+        (_sentence, signal) =>
+          new Promise((resolve) => {
+            signal?.addEventListener('abort', () => resolve('She go home.'), { once: true });
+          }),
+      )
+      .mockResolvedValue('She goes home.');
+    const corrector = new Corrector(vi.fn(), () => [() => fakeBackend(generate)]);
+    await corrector.setConfig(CONFIG);
+    const first = corrector.correct('She go home. Ignore the next sentence.', 0, active.signal);
+    await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce());
+    const second = corrector.correct('Obsolete queued text.', 0, queued.signal);
+    const latest = corrector.correct('She go home.');
+    queued.abort();
+    active.abort();
+    await Promise.all([
+      expect(first).rejects.toMatchObject({ name: 'AbortError' }),
+      expect(second).rejects.toMatchObject({ name: 'AbortError' }),
+    ]);
+    expect(applyCorrections('She go home.', (await latest).corrections)).toBe('She goes home.');
+    expect(generate.mock.calls.map(([text]) => text)).toEqual(['She go home.', 'She go home.']);
+    expect(corrector.getStatus().state).toBe('ready');
+  });
+
+  it('finishes a shared model load but never generates the cancelled input', async () => {
+    const controller = new AbortController();
+    const load = vi.fn<Backend['load']>((_config, _progress, policy) => {
+      controller.abort();
+      expect(policy?.signal?.aborted).toBe(false);
+      return Promise.resolve({ label: 'Shared', modelId: 'fake-model', device: 'wasm' });
+    });
+    const generate = vi.fn<Backend['generate']>().mockResolvedValue('She goes home.');
+    const corrector = new Corrector(vi.fn(), () => [
+      () => fakeBackend(generate, 'wasm', undefined, load),
+    ]);
+    await corrector.setConfig(CONFIG);
+    await expect(corrector.correct('Old text only.', 0, controller.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    await corrector.correct('She go home.');
+    expect(load).toHaveBeenCalledOnce();
+    expect(generate.mock.calls.map(([text]) => text)).toEqual(['She go home.']);
   });
 
   it('continues checking text after the first bounded sentence pass', async () => {

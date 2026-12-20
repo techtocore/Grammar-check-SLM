@@ -215,7 +215,7 @@ function handleResult(message: CorrectResult): void {
     return;
   }
   if (corrected.trim() === original.trim()) {
-    showMessageToast('✓ Already looks good', 2000);
+    showMessageToast('No suggestions', 2000);
     return;
   }
   const outcome = replaceSelection(snapshot, corrected, original);

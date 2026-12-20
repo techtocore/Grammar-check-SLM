@@ -283,10 +283,11 @@ export class Corrector {
     });
   }
 
-  async correct(text: string, startOffset = 0): Promise<CorrectionBatch> {
+  async correct(text: string, startOffset = 0, signal?: AbortSignal): Promise<CorrectionBatch> {
     this.lastActivityAt = Date.now();
     const requestedCacheGeneration = this.cacheGeneration;
     return this.runExclusive(async () => {
+      signal?.throwIfAborted();
       if (requestedCacheGeneration !== this.cacheGeneration) {
         throw new Error('Grammar check cancelled because the model runner changed.');
       }
@@ -306,12 +307,14 @@ export class Corrector {
 
       const corrections: Correction[] = [];
       for (const sentence of sentences) {
+        signal?.throwIfAborted();
         // A single extended grapheme can exceed the model's entire input budget.
         if (sentence.text.length < 2 || sentence.text.length > MAX_SENTENCE_LEN) continue;
         const edits = await this.correctSentence(
           sentence.text,
           config.language,
           requestedCacheGeneration,
+          signal,
         );
         corrections.push(...offsetEdits(edits, sentence.start));
       }
@@ -665,15 +668,20 @@ export class Corrector {
     sentence: string,
     locale: string,
     cacheGeneration: number,
+    signal?: AbortSignal,
   ): Promise<readonly Edit[]> {
     const cached = this.cache.get(sentence);
     if (cached !== undefined) return cached;
 
+    // A shared model load belongs to the runner, not the field that started it.
     await this.ensureLoaded();
+    signal?.throwIfAborted();
     const backend = this.backend;
     if (!backend) throw new Error('The grammar model did not become ready.');
 
-    const raw = await backend.generate(sentence);
+    const raw = await backend.generate(sentence, signal);
+    // Stopping criteria can produce partial output. Never analyze or cache it.
+    signal?.throwIfAborted();
     if (!raw.trim()) throw new Error('The grammar model returned no text. Try again.');
     const edits = sentenceEdits(sentence, cleanModelOutput(raw, sentence), { locale });
     if (cacheGeneration === this.cacheGeneration) this.cache.set(sentence, edits);

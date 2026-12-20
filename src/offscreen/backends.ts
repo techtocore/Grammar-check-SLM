@@ -1,4 +1,4 @@
-import { pipeline, env } from '@huggingface/transformers';
+import { pipeline, env, InterruptableStoppingCriteria } from '@huggingface/transformers';
 
 import {
   buildCorrectionRequest,
@@ -89,7 +89,7 @@ export type ProgressFn = (progress: number, modelId: string, device: Device) => 
 export interface Backend {
   load(config: RunnerConfig, onProgress: ProgressFn, policy?: LoadPolicy): Promise<LoadedBackend>;
   /** Returns the raw model output for one sentence (cleanup happens in the Corrector). */
-  generate(sentence: string): Promise<string>;
+  generate(sentence: string, signal?: AbortSignal): Promise<string>;
   dispose(): Promise<void>;
 }
 
@@ -349,8 +349,14 @@ async function buildPipeline(
   const progress_callback = (raw: unknown): void => onRaw(raw as RawProgress);
   log.info(`Loading ${preset.modelId} on ${device} (${dtypeLabel(dtype)}).`);
   const previousAllowLocalModels = env.allowLocalModels;
+  const previousAllowRemoteModels = env.allowRemoteModels;
   const previousFetch = env.fetch;
-  if (policy.cacheOnly) env.allowLocalModels = true;
+  if (policy.cacheOnly) {
+    // Pipeline metadata discovery can run before local_files_only takes effect.
+    // The runner serializes pipeline creation, including explicit downloads.
+    env.allowLocalModels = true;
+    env.allowRemoteModels = false;
+  }
   if (policy.signal) {
     const signal = policy.signal;
     env.fetch = (input, init) => previousFetch(input, { ...init, signal });
@@ -370,6 +376,7 @@ async function buildPipeline(
     return generator;
   } finally {
     env.allowLocalModels = previousAllowLocalModels;
+    env.allowRemoteModels = previousAllowRemoteModels;
     env.fetch = previousFetch;
   }
 }
@@ -433,28 +440,35 @@ export class TransformersBackend implements Backend {
     throw lastError instanceof Error ? lastError : new Error(String(lastError));
   }
 
-  async generate(sentence: string): Promise<string> {
+  async generate(sentence: string, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted();
     const generator = this.generator;
     const preset = this.preset;
     if (!generator || !preset) throw new Error('Transformers backend not loaded');
 
     const maxNewTokens = Math.min(256, Math.max(32, Math.round(sentence.length / 2) + 24));
-    if (preset.task === 'text-generation') {
-      const prompt = generator.tokenizer.apply_chat_template(buildMessages(sentence), {
-        tokenize: false,
-        add_generation_prompt: true,
-        enable_thinking: false,
-      });
+    const chat = preset.task === 'text-generation';
+    const prompt = chat
+      ? generator.tokenizer.apply_chat_template(buildMessages(sentence), {
+          tokenize: false,
+          add_generation_prompt: true,
+          enable_thinking: false,
+        })
+      : buildT5Prompt(sentence);
+    const stopping = new InterruptableStoppingCriteria();
+    const interrupt = (): void => stopping.interrupt();
+    signal?.addEventListener('abort', interrupt, { once: true });
+    try {
       const output = await generator(prompt, {
         max_new_tokens: maxNewTokens,
-        do_sample: false,
-        repetition_penalty: 1.05,
-        return_full_text: false,
+        stopping_criteria: stopping,
+        ...(chat ? { do_sample: false, repetition_penalty: 1.05, return_full_text: false } : {}),
       });
+      signal?.throwIfAborted();
       return extractText(output);
+    } finally {
+      signal?.removeEventListener('abort', interrupt);
     }
-    const output = await generator(buildT5Prompt(sentence), { max_new_tokens: maxNewTokens });
-    return extractText(output);
   }
 
   async dispose(): Promise<void> {
@@ -569,7 +583,8 @@ export class PromptApiBackend implements Backend {
     };
   }
 
-  async generate(sentence: string): Promise<string> {
+  async generate(sentence: string, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted();
     const base = this.session;
     if (!base) throw new Error('Prompt API backend not loaded');
 
@@ -579,13 +594,15 @@ export class PromptApiBackend implements Backend {
     try {
       session = await base.clone();
     } catch {
+      signal?.throwIfAborted();
       const lm = globalThis.LanguageModel;
       if (!lm || !this.createOptions) throw new Error('Could not create a Prompt API session');
       session = await lm.create(this.createOptions);
     }
 
     try {
-      return await session.prompt(buildCorrectionRequest(sentence));
+      signal?.throwIfAborted();
+      return await session.prompt(buildCorrectionRequest(sentence), { signal });
     } finally {
       session.destroy();
     }

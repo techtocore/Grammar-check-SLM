@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Cancel outdated website and editor checks when the text changes, without
+  cancelling another field's work or interrupting shared model initialization.
 - Stream sentence chunks per pass, reuse segmenters and sentence-relative
   edits, and calculate edit distances only over the changed middle of the text.
 - Map rich text by text node rather than character. Measure input suggestions
@@ -28,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Block remote metadata lookups during cache-only warmup and recognize missing
+  model configuration, tokenizer files, or graphs as an incomplete download.
+- Reject model rewrites that change numbers, email addresses, web links, or
+  common English negatives. Recheck older saved results without losing drafts.
 - Clip input underlines to the visible field, including wrapped and scrolled
   suggestions. Reject stale insertions and changes to newly protected editors.
 - Skip sensitive autocomplete fields, defer checks during text composition,

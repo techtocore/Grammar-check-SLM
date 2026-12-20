@@ -31,27 +31,24 @@ function completeMarkerUrl(modelId: string, device: LocalDevice): string {
   return `https://grammar-check-slm.invalid/${MARKER_ROOT}/${modelId}/complete/${device}`;
 }
 
-function cacheInfoFromUrls(
-  urls: readonly string[],
-  modelId: string,
-  devicePreference: DevicePreference,
-): ModelCacheInfo {
+function inspectCache(urls: readonly string[], modelId: string) {
   const needle = `/${modelId}/`;
-  const hasWeights = urls.some((url) => url.includes(needle) && url.includes('.onnx'));
+  const marked = LOCAL_DEVICES.filter((device) =>
+    urls.includes(completeMarkerUrl(modelId, device)),
+  );
   const deleting = urls.includes(deletingMarkerUrl(modelId));
-  const partial = deleting || urls.includes(incompleteMarkerUrl(modelId));
-  const webgpuComplete = urls.includes(completeMarkerUrl(modelId, 'webgpu'));
-  const wasmComplete = urls.includes(completeMarkerUrl(modelId, 'wasm'));
-  const hasCompletionMarker = webgpuComplete || wasmComplete;
-  const selectedComplete =
-    devicePreference === 'auto'
-      ? hasCompletionMarker
-      : devicePreference === 'webgpu'
-        ? webgpuComplete
-        : wasmComplete;
+  // A completion marker can survive eviction of an individual file. In
+  // particular, a data shard is not a graph, and no preset works without a tokenizer.
+  const files = urls.filter((url) => url.includes(needle));
+  const intact =
+    files.some((url) => url.endsWith('.onnx')) &&
+    ['config.json', 'tokenizer.json', 'tokenizer_config.json'].every((name) =>
+      files.some((url) => url.endsWith(`/${name}`)),
+    );
   return {
-    cached: !deleting && hasWeights && selectedComplete,
-    partial,
+    devices: !deleting && intact ? marked : [],
+    partial:
+      deleting || urls.includes(incompleteMarkerUrl(modelId)) || (marked.length > 0 && !intact),
   };
 }
 
@@ -65,18 +62,9 @@ async function openModelCache(): Promise<Cache> {
 export async function listCompletedModelDevices(
   modelIds: readonly string[],
 ): Promise<CompletedModelDevices> {
-  const result: CompletedModelDevices = Object.fromEntries(modelIds.map((id) => [id, []]));
   const cache = await openModelCache();
   const urls = (await cache.keys()).map((request) => request.url);
-  for (const modelId of modelIds) {
-    const needle = `/${modelId}/`;
-    const hasWeights = urls.some((url) => url.includes(needle) && url.includes('.onnx'));
-    if (!hasWeights || urls.includes(deletingMarkerUrl(modelId))) continue;
-    result[modelId] = LOCAL_DEVICES.filter((device) =>
-      urls.includes(completeMarkerUrl(modelId, device)),
-    );
-  }
-  return result;
+  return Object.fromEntries(modelIds.map((id) => [id, inspectCache(urls, id).devices]));
 }
 
 /** Returns concrete backends that have completed successfully for this model. */
@@ -131,7 +119,12 @@ export async function listModelCacheInfo(
   const cache = await openModelCache();
   const urls = (await cache.keys()).map((req) => req.url);
   return Object.fromEntries(
-    modelIds.map((id) => [id, cacheInfoFromUrls(urls, id, devicePreference)]),
+    modelIds.map((id) => {
+      const { devices, partial } = inspectCache(urls, id);
+      const cached =
+        devicePreference === 'auto' ? devices.length > 0 : devices.includes(devicePreference);
+      return [id, { cached, partial }];
+    }),
   );
 }
 

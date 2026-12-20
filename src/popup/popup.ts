@@ -2,11 +2,10 @@ import {
   DEVICE_LABEL,
   isOffscreenSender,
   isStatusBroadcast,
-  newRequestId,
   sendToBackground,
-  type CheckResult,
   type ModelStatus,
 } from '../shared/messages';
+import { sendCheck } from '../shared/checks';
 import {
   isSiteEnabled,
   onSettingsChanged,
@@ -38,7 +37,7 @@ let activeStatus: ModelStatus | null = null;
 let editorSeq = 0;
 let editorTimer: number | null = null;
 let copyTimer: number | null = null;
-let inFlight = false;
+let activeCheck: AbortController | null = null;
 let editorTouched = false;
 let temporarySelection = false;
 let composing = false;
@@ -294,8 +293,8 @@ function updateEditorControls(): void {
   const length = input.value.length;
   el('editor-count').textContent = `${length} character${length === 1 ? '' : 's'}`;
   const check = el<HTMLButtonElement>('editor-correct');
-  check.disabled = inFlight || composing || !input.value.trim();
-  check.setAttribute('aria-busy', String(inFlight));
+  check.disabled = activeCheck !== null || composing || !input.value.trim();
+  check.setAttribute('aria-busy', String(activeCheck !== null));
   check.title = `Check now (${shortcutKey}+Enter)`;
   const clear = el<HTMLButtonElement>('editor-clear');
   clear.disabled = !temporarySelection && length === 0;
@@ -305,7 +304,7 @@ function updateEditorControls(): void {
 }
 
 function updateEditorHint(): void {
-  if (!inFlight) return;
+  if (!activeCheck) return;
   const state = activeStatus?.state;
   if (state === 'loading') setHint(`Loading model… ${activeStatus?.progress ?? 0}%`);
   else if (state === 'error') setHint(activeStatus?.message ?? 'Model failed to load.', true);
@@ -346,7 +345,7 @@ function renderResult(
 
   const resultCount = el('result-count');
   resultCount.textContent =
-    count === 0 ? '✓ Looks good' : `${count} correction${count === 1 ? '' : 's'}`;
+    count === 0 ? 'No suggestions' : `${count} correction${count === 1 ? '' : 's'}`;
   resultCount.className = `result-count ${count === 0 ? 'clean' : 'changed'}`;
 
   el('changes-toggle').hidden = count === 0;
@@ -362,7 +361,8 @@ function renderResult(
 
 async function correctNow(text: string): Promise<void> {
   const seq = ++editorSeq;
-  inFlight = true;
+  activeCheck = new AbortController();
+  const { signal } = activeCheck;
   hideResult();
   updateEditorControls();
   updateEditorHint();
@@ -375,14 +375,7 @@ async function correctNow(text: string): Promise<void> {
     const baseRevision = await savedRevisionFor(text);
     if (seq !== editorSeq || el<HTMLTextAreaElement>('editor-input').value !== text) return;
     while (true) {
-      const result = await sendToBackground<CheckResult>({
-        type: 'correct',
-        target: 'background',
-        requestId: newRequestId(),
-        text,
-        startOffset,
-        configKey,
-      });
+      const result = await sendCheck({ type: 'correct', text, startOffset, configKey }, signal);
       if (seq !== editorSeq || el<HTMLTextAreaElement>('editor-input').value !== text) return;
       if (result.sourceText !== text)
         throw new Error('The result was for different text. Check again.');
@@ -410,20 +403,26 @@ async function correctNow(text: string): Promise<void> {
     setHint(errorMessage(error) || 'Something went wrong. Try again.', true);
   } finally {
     if (seq === editorSeq) {
-      inFlight = false;
+      activeCheck = null;
       updateEditorControls();
     }
   }
 }
 
+function cancelEditorCheck(): void {
+  if (editorTimer !== null) clearTimeout(editorTimer);
+  editorTimer = null;
+  editorSeq++;
+  activeCheck?.abort();
+  activeCheck = null;
+}
+
 function runEditorCorrect(): void {
   if (editorTimer !== null) clearTimeout(editorTimer);
   editorTimer = null;
-  if (inFlight || composing) return;
+  if (activeCheck || composing) return;
   const text = el<HTMLTextAreaElement>('editor-input').value;
   if (!text.trim()) {
-    editorSeq++; // cancel any in-flight render
-    inFlight = false;
     hideResult();
     setHint('');
     updateEditorControls();
@@ -500,12 +499,18 @@ async function openExpandedEditor(): Promise<void> {
 
 function wireEditor(): void {
   const input = el<HTMLTextAreaElement>('editor-input');
+  window.addEventListener('pagehide', (event) => {
+    if (!activeCheck && editorTimer === null) return;
+    cancelEditorCheck();
+    if (event.persisted) {
+      setHint('');
+      updateEditorControls();
+      window.addEventListener('pageshow', () => scheduleEditorCorrect(), { once: true });
+    }
+  });
   const edited = (): void => {
     editorTouched = true;
-    if (editorTimer !== null) clearTimeout(editorTimer);
-    editorTimer = null;
-    editorSeq++;
-    inFlight = false;
+    cancelEditorCheck();
     hideResult();
     setHint('');
     updateEditorControls();
@@ -734,10 +739,7 @@ function acceptSettings(next: Settings): void {
   if (!runnerChanged) return;
   void loadAiAvailability();
   const input = el<HTMLTextAreaElement>('editor-input');
-  if (editorTimer !== null) clearTimeout(editorTimer);
-  editorTimer = null;
-  editorSeq++;
-  inFlight = false;
+  cancelEditorCheck();
   hideResult();
   updateEditorControls();
   setHint(input.value.trim() ? 'Engine changed. Restarting check…' : '');

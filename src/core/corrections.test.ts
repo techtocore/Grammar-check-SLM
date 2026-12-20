@@ -179,6 +179,50 @@ describe('assembleCorrections', () => {
     expect(applyCorrections(text, expanded)).toBe('Will dogs not eat bread?');
   });
 
+  it.each([
+    ['I do not agree with the proposal.', 'I do agree with the proposal.'],
+    ['We agree with the new plan.', 'We do not agree with the new plan.'],
+    ['She never forgets a birthday.', 'She forgets a birthday.'],
+    ['It isn’t clear why they cannot come.', 'It is clear why they cannot come.'],
+    ['Do you not think they will win?', 'Do you think they will not win?'],
+    ['We have no other options.', 'We have other options.'],
+    ['The meeting is at 2 pm.', 'The meeting is at 3 pm.'],
+    ['The meeting is at 2 pm.', 'The meeting is at 2 AM.'],
+    ['Transfer $2.50 by noon.', 'Transfer $250 by noon.'],
+    ['The temperature was -4 degrees.', 'The temperature was 4 degrees.'],
+    ['We need ٣ copies today.', 'We need ٤ copies today.'],
+    ['Move 10 items from 2 to 3.', 'Move 10 items from 3 to 2.'],
+    ['Save 15% on the bill.', 'Save 15 on the bill.'],
+    ['Send the draft to sam@example.com.', 'Send the draft to pat@example.com.'],
+    ['Open https://example.org/doc?a=b today.', 'Open https://example.org/doc?a=c today.'],
+    ['See www.example.org/Notes for details.', 'See www.example.org/notes for details.'],
+    ['See example.org/one for details.', 'See example.org/two for details.'],
+  ])('rejects a small edit that changes meaning: %s', (source, candidate) => {
+    expect(assembleCorrections(source, segmentSentences(source), [candidate])).toEqual([]);
+  });
+
+  it.each([
+    ['I do not see the problem.', "I don't see the problem."],
+    ['She cant make it today.', 'She can’t make it today.'],
+    ['She dont like the rain.', "She doesn't like the rain."],
+    ['The meeting start at 2pm.', 'The meeting starts at 2 PM.'],
+    ['The total are $12.50.', 'The total is $12.50.'],
+    ['He email sam+dev@example.org', 'He emails sam+dev@example.org.'],
+    ['Visit https://example.org/help', 'Visit https://example.org/help.'],
+  ])('allows repairs around protected text: %s', (source, candidate) => {
+    const edits = assembleCorrections(source, segmentSentences(source), [candidate]);
+    expect(applyCorrections(source, edits)).toBe(candidate);
+  });
+
+  it('keeps valid edits in neighboring sentences when a fact changes', () => {
+    const source = 'The meeting is at 2 pm. She go home.';
+    const edits = assembleCorrections(source, segmentSentences(source), [
+      'The meeting is at 3 pm.',
+      'She goes home.',
+    ]);
+    expect(applyCorrections(source, edits)).toBe('The meeting is at 2 pm. She goes home.');
+  });
+
   it('rejects modal paraphrases that change a question rather than correct it', () => {
     const text = 'Can you send the report?';
     const sentences = segmentSentences(text);

@@ -1,4 +1,5 @@
 import { closeOffscreen, ensureOffscreen, offscreenExists } from './offscreen-manager';
+import { PendingChecks } from '../shared/checks';
 import {
   isAuthorizedBackgroundMessage,
   isBackgroundMessage,
@@ -64,6 +65,12 @@ let lastStatus: ModelStatus | null = null;
 let settingsGeneration = 0;
 let settingsMutation: Promise<void> = Promise.resolve();
 let runnerActivityGeneration = 0;
+const clientChecks = new PendingChecks();
+
+/** Only the originating document can cancel its own request. Never include its URL. */
+function clientCheckId(sender: chrome.runtime.MessageSender, requestId: string): string {
+  return JSON.stringify([sender.documentId, sender.tab?.id, sender.frameId, requestId]);
+}
 
 function scheduleRunnerRelease(delayInMinutes = RUNNER_IDLE_MINUTES): void {
   runnerActivityGeneration++;
@@ -152,10 +159,13 @@ async function handleCheck(
   requestId: string,
   startOffset = 0,
   expectedConfigKey?: string,
+  signal?: AbortSignal,
 ): Promise<CheckResult> {
   await settingsMutation;
+  signal?.throwIfAborted();
   const generation = settingsGeneration;
   const settings = await loadSettings();
+  signal?.throwIfAborted();
   const configKey = checkConfigKey(settings, source);
   if (expectedConfigKey && expectedConfigKey !== configKey) {
     return changedConfigurationResult(text, requestId, configKey);
@@ -174,16 +184,29 @@ async function handleCheck(
   await ensureConfigured(settings);
   await settingsMutation;
   const latestConfigKey = checkConfigKey(await loadSettings(), source);
+  signal?.throwIfAborted();
   if (generation !== settingsGeneration || latestConfigKey !== configKey) {
     return changedConfigurationResult(text, requestId, latestConfigKey);
   }
-  const result = await sendToOffscreen<CheckResult>({
-    type: 'check',
-    target: 'offscreen',
-    requestId,
-    text,
-    startOffset,
-  });
+  const cancel = (): void => {
+    void sendToOffscreen({ type: 'check:cancel', target: 'offscreen', requestId }).catch(
+      (error: unknown) => log.warn('Could not stop superseded inference.', error),
+    );
+  };
+  signal?.addEventListener('abort', cancel, { once: true });
+  let result: CheckResult;
+  try {
+    result = await sendToOffscreen<CheckResult>({
+      type: 'check',
+      target: 'offscreen',
+      requestId,
+      text,
+      startOffset,
+    });
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+  }
+  signal?.throwIfAborted();
   await settingsMutation;
   const completedConfigKey = checkConfigKey(await loadSettings(), source);
   if (generation !== settingsGeneration || completedConfigKey !== configKey) {
@@ -584,6 +607,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         );
       return true;
     }
+    case 'check:cancel': {
+      sendResponse({ cancelled: clientChecks.cancel(clientCheckId(sender, message.requestId)) });
+      return true;
+    }
     case 'check':
     case 'correct': {
       const { text, requestId, startOffset, configKey } = message;
@@ -593,8 +620,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         message.type === 'correct'
           ? 'manual'
           : { origin: originOf(sender.url) ?? originOf(sender.tab?.url) };
-      handleCheck(text, source, requestId, startOffset, configKey)
-        .then(sendResponse)
+      const id = clientCheckId(sender, requestId);
+      void clientChecks
+        .run(id, (signal) => handleCheck(text, source, id, startOffset, configKey, signal))
+        .then((result) => sendResponse({ ...result, requestId }))
         .catch((error: unknown) => {
           sendResponse({
             requestId,

@@ -89,6 +89,23 @@ const AUXILIARY_CONTRACTIONS: Readonly<Record<string, string>> = {
   "mightn't": 'might',
   "mustn't": 'must',
 };
+const NOT_FORMS = new Set([
+  'not',
+  'cannot',
+  'aint',
+  ...Object.keys(AUXILIARY_CONTRACTIONS).map(compactWord),
+]);
+const NEGATIVE_WORDS = new Set([
+  'no',
+  'never',
+  'none',
+  'neither',
+  'nor',
+  'nothing',
+  'nobody',
+  'nowhere',
+  'without',
+]);
 const ARTICLES = new Set(['a', 'an', 'the']);
 const AUXILIARY_GROUPS: readonly ReadonlySet<string>[] = [
   new Set(['am', 'is', 'are']),
@@ -108,6 +125,37 @@ const AUXILIARY_GROUPS: readonly ReadonlySet<string>[] = [
 
 function normalizedCharacters(text: string): string {
   return text.normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+// A one-character substitution can change a payment, meeting time or recipient
+// while still passing every similarity threshold. Preserve order and duplicates.
+const LINK = /(?:https?:\/\/|www\.|\b(?:[\w-]+\.)+[a-z]{2,63}[/?#])[^\s<>"`]+/giu;
+const EMAIL = /[\p{L}\p{N}._%+'-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
+const NUMBER = /[+\-\u2212]?\p{Nd}+(?:[.,:/-]\p{Nd}+)*(?:\s*[ap]\.?m\b)?|[\p{Sc}%\u2030]/giu;
+
+function sameValues(source: readonly string[], candidate: readonly string[]): boolean {
+  return source.length === candidate.length && source.every((value, i) => value === candidate[i]);
+}
+
+function links(text: string): string[] {
+  return (text.match(LINK) ?? []).map((url) => url.replace(/[.,;:!?'"’”)\]}。！？]+$/u, ''));
+}
+
+function numbers(text: string): string[] {
+  return (text.match(NUMBER) ?? []).map((value) =>
+    value.replace(/\s*([ap])\.?m$/i, '$1m').toLowerCase(),
+  );
+}
+
+function preservesLiterals(source: string, candidate: string): boolean {
+  if (
+    (source.includes('@') || candidate.includes('@')) &&
+    !sameValues(source.match(EMAIL) ?? [], candidate.match(EMAIL) ?? [])
+  )
+    return false;
+  return (
+    sameValues(links(source), links(candidate)) && sameValues(numbers(source), numbers(candidate))
+  );
 }
 
 /** Levenshtein distance only needs one row and the changed middle of each string. */
@@ -153,10 +201,14 @@ function questionStarter(words: readonly string[]): string | undefined {
     : undefined;
 }
 
-function questionIsNegated(words: readonly string[]): boolean {
-  return words
-    .slice(0, 4)
-    .some((word) => word === 'not' || Object.hasOwn(AUXILIARY_CONTRACTIONS, word));
+function negations(words: readonly string[]): string[] {
+  const markers: string[] = [];
+  for (const word of words) {
+    // Allow both expansion and apostrophe repairs: "don't", "dont", "do not".
+    if (NOT_FORMS.has(compactWord(word))) markers.push('not');
+    else if (NEGATIVE_WORDS.has(word)) markers.push(word);
+  }
+  return markers;
 }
 
 function hasQuestionMarker(text: string, locale: string): boolean {
@@ -209,7 +261,12 @@ function preservesQuestionIntent(
   if (!candidateHasQuestionMarker && /[.!。！][\s"'’”)\]}]*$/u.test(candidate.trim())) {
     return false;
   }
-  if (sourceStarter && questionIsNegated(sourceWords) !== questionIsNegated(candidateWords)) {
+  // A model can keep the same number of negatives but move one from the
+  // question to a later clause, changing which part is being negated.
+  if (
+    sourceStarter &&
+    !sameValues(negations(sourceWords.slice(0, 4)), negations(candidateWords.slice(0, 4)))
+  ) {
     return false;
   }
   if (sourceStarter && WH_QUESTION_WORDS.has(sourceStarter)) {
@@ -276,6 +333,7 @@ export function sentenceEdits(
   if (source.length < minSentenceLength || !candidate || candidate === source.trim()) return [];
   const lengthRatio = candidate.length / source.length;
   if (lengthRatio > maxLengthRatio || lengthRatio < minLengthRatio) return [];
+  if (!preservesLiterals(source, candidate)) return [];
   if (characterSimilarity(source, candidate) < minCharacterSimilarity) return [];
 
   const { edits, sourceWords, targetWords } = alignWords(source, candidate, locale);
@@ -288,6 +346,7 @@ export function sentenceEdits(
   }
   const from = sourceWords.map(normalizedWord);
   const to = targetWords.map(normalizedWord);
+  if (!sameValues(negations(from), negations(to))) return [];
   if (!preservesQuestionIntent(source, candidate, locale, from, to)) return [];
   if (introducesFirstPerson(from, to)) return [];
   return edits;

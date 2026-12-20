@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Correction } from '../core/types';
+import type { BackgroundMessage } from '../shared/messages';
 import { DEFAULT_SETTINGS } from '../shared/settings';
 import type { FieldAdapter, FieldHandlers } from './fields/types';
 import { Tooltip, type TooltipCallbacks } from './tooltip';
@@ -179,6 +180,48 @@ describe('FieldController', () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(sendMessage.mock.calls.filter(([message]) => message.type === 'check')).toHaveLength(1);
     controller.destroy();
+  });
+
+  it('cancels only the edited field immediately, even if it is now below the word threshold', async () => {
+    vi.useFakeTimers();
+    const requests = new Map<string, string>();
+    const cancelled: string[] = [];
+    const finishes: Array<() => void> = [];
+    const sendMessage = vi.fn((message: BackgroundMessage) => {
+      if (message.type === 'check') {
+        requests.set(message.text, message.requestId);
+        return new Promise((resolve) =>
+          finishes.push(() =>
+            resolve({ sourceText: message.text, complete: true, corrections: [] }),
+          ),
+        );
+      }
+      if (message.type === 'check:cancel') cancelled.push(message.requestId);
+      return Promise.resolve({});
+    });
+    vi.stubGlobal('chrome', { runtime: { id: 'extension', sendMessage } });
+    const fields = ['She go to school.', 'He go to school.'].map((text) => {
+      const field = document.createElement('textarea');
+      field.value = text;
+      document.body.append(field);
+      const controller = new FieldController(
+        new TextInputAdapter(field),
+        DEFAULT_SETTINGS,
+        new Tooltip(),
+      );
+      return { field, controller };
+    });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(requests.size).toBe(2);
+    const field = fields[0]!.field;
+    field.value = '';
+    field.dispatchEvent(new Event('input'));
+    field.dispatchEvent(new Event('input'));
+    expect(cancelled).toEqual([requests.get('She go to school.')]);
+    for (const finish of finishes) finish();
+    await vi.advanceTimersByTimeAsync(1000);
+    for (const entry of fields) entry.controller.destroy();
+    expect(cancelled).toHaveLength(1);
   });
 
   it('resumes a focused field after re-enabling, then removes it when a shadow field becomes sensitive', async () => {

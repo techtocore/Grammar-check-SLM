@@ -44,6 +44,8 @@ export function runnerSettingsKey(
   settings: Pick<Settings, 'backend' | 'model' | 'device' | 'language'>,
 ): string {
   return JSON.stringify({
+    // Recheck saved results from before the literal and negation guards.
+    correctionPolicy: 2,
     backend: settings.backend,
     model: settings.model,
     device: settings.device,

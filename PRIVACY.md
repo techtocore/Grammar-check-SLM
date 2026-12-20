@@ -29,17 +29,18 @@ one-time-code, or payment card autofill. These checks depend on how a page
 labels its fields. Use site rules or pause website checks if you do not want
 the extension to read a particular site's writing fields.
 
-The extension processes this text **only in
-memory, on your device**, and is passed to an on-device language model to
-produce corrections. Text read from website fields is:
+The extension processes this text **only in memory, on your device**. It
+passes the text to an on-device language model to produce corrections.
+Text read from website fields is:
 
 - **Never** sent to the developer.
 - **Never** sent to any third-party server for correction.
 - **Never** stored persistently by automatic website checking. The page script
   keeps temporary field and suggestion data for displaying and applying edits.
   A bounded in-memory cache in the model runner avoids re-checking unchanged
-  sentences. It is cleared when checking is disabled, the model or language
-  changes, or the runner is released.
+  sentences. The runner does not cache partial responses from interrupted checks.
+  The cache is cleared when checking is disabled, the model or language changes,
+  or the runner is released.
 
 ### Text selected from the context menu
 
@@ -84,12 +85,12 @@ should be prepared during a future browser-idle window.
 
 On first installation, Settings starts downloading the recommended local model
 from the **Hugging Face** model hub (`huggingface.co` and its CDN). The extension
-caches model files and completion markers locally for offline use. Choosing a
-different model or acceleration mode, updating a model, or checking after files
-have been removed may require another download. This request
-downloads model files only — **no text you are editing and no personal
-information is included** in it. Chrome's built-in AI (Gemini Nano) is provided
-by your browser and requires no download from the extension.
+caches model files and completion markers locally for offline use. Startup and
+focus warmups do not contact the model host, even to check for missing files.
+Choosing a different model or acceleration mode, updating a model, or running
+an actual check after files have been removed may require another download.
+That includes automatic checks of text already present in a focused field.
+Model requests **never include the text you are editing**.
 
 As with any file download, the model host receives standard connection metadata
 such as your IP address and browser user agent. It does not receive text you are

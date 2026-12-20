@@ -1,5 +1,6 @@
 import { Corrector } from './corrector';
 import { detectWebGPU } from './backends';
+import { PendingChecks } from '../shared/checks';
 import {
   broadcastStatus,
   isBackgroundSender,
@@ -12,6 +13,7 @@ import { createLogger } from '../shared/logger';
 const log = createLogger('offscreen');
 
 let corrector: Corrector | null = null;
+const checks = new PendingChecks();
 let latestStatus: ModelStatus = { state: 'idle', progress: 0, modelId: '', device: 'unknown' };
 
 function queuedLoadingStatus(status: ModelStatus, message: string): ModelStatus {
@@ -134,11 +136,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({ ok: true });
       return true;
     }
+    case 'check:cancel': {
+      sendResponse({ cancelled: checks.cancel(message.requestId) });
+      return true;
+    }
     case 'check': {
       const { requestId, text, startOffset } = message;
       void (async () => {
         try {
-          const batch = await getCorrector().correct(text, startOffset);
+          const batch = await checks.run(requestId, (signal) =>
+            getCorrector().correct(text, startOffset, signal),
+          );
           const result: CheckResult = { requestId, sourceText: text, ...batch };
           sendResponse(result);
         } catch (error) {

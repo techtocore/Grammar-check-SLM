@@ -1,7 +1,8 @@
 import type { Correction } from '../core/types';
 import type { CorrectionRect, FieldAdapter } from './fields/types';
 import { runnerSettingsKey, type Settings } from '../shared/settings';
-import { newRequestId, sendToBackground, type CheckResult } from '../shared/messages';
+import type { CheckResult } from '../shared/messages';
+import { sendCheck } from '../shared/checks';
 import { createLogger } from '../shared/logger';
 import { extensionContextValid, invalidateContext, isContextInvalidationError } from './lifecycle';
 import type { Tooltip } from './tooltip';
@@ -26,7 +27,7 @@ export class FieldController {
   private debounceTimer: number | null = null;
   private checkedText: string | null = null;
   private composing = false;
-  private requestSeq = 0;
+  private activeCheck?: AbortController;
   private hovered: Correction | null = null;
   private lastPointer: { x: number; y: number } | null = null;
   private readonly pointerFrame = rafThrottle(() => this.processPointer());
@@ -64,7 +65,6 @@ export class FieldController {
   };
 
   private onEdited(): void {
-    this.requestSeq++; // invalidate any in-flight response
     this.cancelCheck();
     this.tooltip.hide();
     if (this.corrections.length > 0) this.setCorrections([]);
@@ -82,7 +82,6 @@ export class FieldController {
       previous.debounceMs === settings.debounceMs
     )
       return;
-    this.requestSeq++;
     this.cancelCheck();
     this.tooltip.hide();
     if (this.corrections.length > 0) this.setCorrections([]);
@@ -111,6 +110,8 @@ export class FieldController {
   }
 
   private cancelCheck(): void {
+    this.activeCheck?.abort();
+    this.activeCheck = undefined;
     if (this.debounceTimer !== null) clearTimeout(this.debounceTimer);
     this.debounceTimer = null;
   }
@@ -143,7 +144,8 @@ export class FieldController {
       return;
     }
 
-    const seq = ++this.requestSeq;
+    this.activeCheck = new AbortController();
+    const { signal } = this.activeCheck;
     const corrections: Correction[] = [];
     let startOffset = 0;
     let configKey: string | undefined;
@@ -151,15 +153,9 @@ export class FieldController {
     while (true) {
       let result: CheckResult;
       try {
-        result = await sendToBackground<CheckResult>({
-          type: 'check',
-          target: 'background',
-          requestId: newRequestId(),
-          text,
-          startOffset,
-          configKey,
-        });
+        result = await sendCheck({ type: 'check', text, startOffset, configKey }, signal);
       } catch (error) {
+        if (signal.aborted) return;
         if (isContextInvalidationError(error)) {
           invalidateContext();
           return;
@@ -168,7 +164,7 @@ export class FieldController {
         return;
       }
 
-      if (this.destroyed || seq !== this.requestSeq) return;
+      if (signal.aborted) return;
       if (!this.eligible()) {
         this.tooltip.hide();
         this.setCorrections([]);
@@ -328,7 +324,6 @@ export class FieldController {
       correction.suggestion,
     );
     if (!ok) return;
-    this.requestSeq++;
     this.setCorrections([]);
     this.scheduleCheck(300);
   }

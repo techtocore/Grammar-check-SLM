@@ -180,6 +180,14 @@ describe('runtime message validation', () => {
       }),
     ).toBe(true);
   });
+
+  it('requires a request ID for both hops of a cancellation', () => {
+    const cancel = { type: 'check:cancel', requestId: 'one' };
+    expect(isBackgroundMessage({ ...cancel, target: 'background' })).toBe(true);
+    expect(isOffscreenMessage({ ...cancel, target: 'offscreen' })).toBe(true);
+    expect(isBackgroundMessage({ ...cancel, target: 'background', requestId: '' })).toBe(false);
+    expect(isOffscreenMessage({ ...cancel, target: 'offscreen', requestId: 1 })).toBe(false);
+  });
 });
 
 describe('runtime sender authorization', () => {

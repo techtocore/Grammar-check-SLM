@@ -10,6 +10,15 @@ import {
 } from './model-cache';
 
 const MODEL_ID = 'onnx-community/Qwen3-0.6B-ONNX';
+const ROOT = `https://huggingface.co/${MODEL_ID}/resolve/main/`;
+
+function cachedFiles(graph: string): Set<string> {
+  return new Set(
+    ['config.json', 'tokenizer.json', 'tokenizer_config.json', `onnx/${graph}`].map(
+      (name) => ROOT + name,
+    ),
+  );
+}
 
 describe('model cache completion markers', () => {
   beforeEach(() => vi.unstubAllGlobals());
@@ -21,7 +30,7 @@ describe('model cache completion markers', () => {
   });
 
   it('does not report partial downloads as cached', async () => {
-    const urls = new Set([`https://huggingface.co/${MODEL_ID}/resolve/main/onnx/model_q4.onnx`]);
+    const urls = cachedFiles('model_q4.onnx');
     const requestUrl = (request: RequestInfo | URL): string => {
       if (typeof request === 'string') return request;
       if ('url' in request) return request.url;
@@ -74,7 +83,7 @@ describe('model cache completion markers', () => {
   });
 
   it('keeps a tombstone when deletion is interrupted', async () => {
-    const urls = new Set([`https://huggingface.co/${MODEL_ID}/resolve/main/onnx/model_q4.onnx`]);
+    const urls = cachedFiles('model_q4.onnx');
     let failDeletion = true;
     const requestUrl = (request: RequestInfo | URL): string => {
       if (typeof request === 'string') return request;
@@ -118,7 +127,7 @@ describe('model cache completion markers', () => {
   });
 
   it('does not use a WebGPU-only cache when only WASM is available', async () => {
-    const urls = new Set([`https://huggingface.co/${MODEL_ID}/resolve/main/onnx/model_q4f16.onnx`]);
+    const urls = cachedFiles('model_q4f16.onnx');
     const requestUrl = (request: RequestInfo | URL): string => {
       if (typeof request === 'string') return request;
       if ('url' in request) return request.url;
@@ -150,27 +159,35 @@ describe('model cache completion markers', () => {
     });
   });
 
-  it('does not trust a completion marker after the model weights were evicted', async () => {
-    const urls = new Set<string>();
-    const requestUrl = (request: RequestInfo | URL): string => {
-      if (typeof request === 'string') return request;
-      if ('url' in request) return request.url;
-      return request.toString();
-    };
-    const cache = {
-      keys: vi.fn(() => Promise.resolve([...urls].map((url) => ({ url })))),
-      delete: vi.fn((request: RequestInfo | URL) =>
-        Promise.resolve(urls.delete(requestUrl(request))),
-      ),
-      put: vi.fn((request: RequestInfo | URL) => {
-        urls.add(requestUrl(request));
-        return Promise.resolve();
-      }),
-    };
-    vi.stubGlobal('caches', { open: vi.fn(() => Promise.resolve(cache)) });
+  it.each(['config.json', 'tokenizer.json', 'tokenizer_config.json', 'onnx/model_q4.onnx'])(
+    'reports a partial download and skips warmup after eviction of %s',
+    async (missing) => {
+      const urls = cachedFiles('model_q4.onnx');
+      urls.add(`${ROOT}onnx/model_q4.onnx_data`);
+      const requestUrl = (request: RequestInfo | URL): string => {
+        if (typeof request === 'string') return request;
+        if ('url' in request) return request.url;
+        return request.toString();
+      };
+      const cache = {
+        keys: vi.fn(() => Promise.resolve([...urls].map((url) => ({ url })))),
+        delete: vi.fn((request: RequestInfo | URL) =>
+          Promise.resolve(urls.delete(requestUrl(request))),
+        ),
+        put: vi.fn((request: RequestInfo | URL) => {
+          urls.add(requestUrl(request));
+          return Promise.resolve();
+        }),
+      };
+      vi.stubGlobal('caches', { open: vi.fn(() => Promise.resolve(cache)) });
 
-    await markModelDownloadComplete(MODEL_ID, 'wasm');
-
-    await expect(getCompletedModelDevices(MODEL_ID)).resolves.toEqual([]);
-  });
+      await markModelDownloadComplete(MODEL_ID, 'wasm');
+      expect(await getCompletedModelDevices(MODEL_ID)).toEqual(['wasm']);
+      urls.delete(ROOT + missing);
+      await expect(getCompletedModelDevices(MODEL_ID)).resolves.toEqual([]);
+      await expect(listModelCacheInfo([MODEL_ID])).resolves.toEqual({
+        [MODEL_ID]: { cached: false, partial: true },
+      });
+    },
+  );
 });

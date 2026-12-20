@@ -16,8 +16,11 @@ No account or correction server is required.
 3. Hover or tap the underline, or press **Alt+Shift+G** for the first visible suggestion.
    Choose **Replace**, **Insert**, **Remove**, or **Dismiss**. **Esc** closes the suggestion.
 
-The first check after a model has been unloaded can take longer. Suggestions are generated
-by a small language model and can be wrong. Review changes before using them.
+The first check after a model has been unloaded can take longer. If you keep typing,
+the extension cancels the outdated check for that field. It filters out suggestions
+that change numbers, email addresses, web links, or common English negatives such
+as “not” and “never.” **No suggestions** means no edit passed the checks, not that
+the text is guaranteed correct. Review changes before using them.
 
 ## Ways to check text
 
@@ -59,10 +62,11 @@ usable cache, it selects Qwen3.5 0.8B (WebGPU required, about 1 GB) or Qwen3 0.6
 Use **Local models** to download, update, or delete these files. Chrome manages Gemini
 Nano separately.
 
-Startup and focus warmups use only cached models. After a restart, a recent user can
-get a warmup while the browser is idle. The runner releases memory after five minutes
-of inactivity once queued work finishes. A real check can download missing or evicted
-weights again. Your writing is not part of these requests. See [Privacy](PRIVACY.md)
+Startup and focus warmups use only cached models, without contacting the model host
+even if a file is missing. After a restart, warmup can run while the browser is idle.
+The runner releases memory after five minutes of inactivity once queued work finishes.
+An actual check, including one on text already in a focused field, can download missing
+model files again. Your writing is not part of these requests. See [Privacy](PRIVACY.md)
 for local storage, permissions, and model-host details.
 
 **If setup stalls:** Check the status in Settings. Retry a partial download, or delete

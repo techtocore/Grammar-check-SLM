@@ -90,6 +90,7 @@ export type BackgroundMessage =
   | { type: 'status'; target: 'background' }
   | { type: 'warmup'; target: 'background' }
   | { type: 'retry'; target: 'background' }
+  | { type: 'check:cancel'; target: 'background'; requestId: string }
   | {
       type: 'check';
       target: 'background';
@@ -166,6 +167,7 @@ export type OffscreenMessage =
       device: DevicePreference;
     }
   | { type: 'download:delete'; target: 'offscreen'; modelId: string }
+  | { type: 'check:cancel'; target: 'offscreen'; requestId: string }
   | {
       type: 'check';
       target: 'offscreen';
@@ -219,11 +221,12 @@ const AUTHORIZED_BACKGROUND_MESSAGES: Record<
   Extract<SenderContext, 'content' | 'popup' | 'options'>,
   ReadonlySet<BackgroundMessage['type']>
 > = {
-  content: new Set(['check', 'warmup']),
+  content: new Set(['check', 'check:cancel', 'warmup']),
   popup: new Set([
     'status',
     'retry',
     'correct',
+    'check:cancel',
     'settings:get',
     'settings:set',
     'editor:draft:get',
@@ -313,6 +316,8 @@ export function isBackgroundMessage(msg: unknown): msg is BackgroundMessage {
       return true;
     case 'models:list':
       return msg.device === undefined;
+    case 'check:cancel':
+      return hasText(msg.requestId);
     case 'check':
     case 'correct':
       return (
@@ -386,6 +391,8 @@ export function isOffscreenMessage(msg: unknown): msg is OffscreenMessage {
           Number.isFinite(msg.idleBefore) &&
           msg.idleBefore >= 0)
       );
+    case 'check:cancel':
+      return hasText(msg.requestId);
     case 'check':
       return hasText(msg.requestId) && typeof msg.text === 'string' && isOffset(msg.startOffset);
     case 'config':

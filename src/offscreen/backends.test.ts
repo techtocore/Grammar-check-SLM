@@ -20,8 +20,15 @@ const mocks = vi.hoisted(() => {
 
 vi.mock('@huggingface/transformers', () => ({
   pipeline: mocks.pipeline,
+  InterruptableStoppingCriteria: class {
+    interrupted = false;
+    interrupt(): void {
+      this.interrupted = true;
+    }
+  },
   env: {
     allowLocalModels: true,
+    allowRemoteModels: true,
     useBrowserCache: false,
     backends: { onnx: { wasm: {}, webgpu: {} } },
   },
@@ -34,6 +41,7 @@ vi.mock('../shared/model-cache', () => ({
   markModelDownloadStarted: mocks.markModelDownloadStarted,
 }));
 
+import { env } from '@huggingface/transformers';
 import { getPreset } from '../shared/models';
 import { buildCorrectionRequest } from '../core/prompt';
 import { downloadTransformersModel, PromptApiBackend, TransformersBackend } from './backends';
@@ -71,9 +79,38 @@ describe('downloadTransformersModel', () => {
       vi.fn(),
     );
 
-    await expect(backend.generate('How is you doing?')).resolves.toBe('How are you doing?');
-    expect(prompt).toHaveBeenCalledWith(buildCorrectionRequest('How is you doing?'));
+    const { signal } = new AbortController();
+    await expect(backend.generate('How is you doing?', signal)).resolves.toBe('How are you doing?');
+    expect(prompt).toHaveBeenCalledWith(buildCorrectionRequest('How is you doing?'), { signal });
     expect(childSession.destroy).toHaveBeenCalledOnce();
+    await backend.dispose();
+  });
+
+  it('interrupts only the obsolete generation and never returns its partial output', async () => {
+    const controller = new AbortController();
+    const generator = Object.assign(
+      vi.fn((_input: string, options: { stopping_criteria: { interrupted: boolean } }) => {
+        controller.abort();
+        return Promise.resolve([
+          { generated_text: options.stopping_criteria.interrupted ? 'Partial' : 'She goes home.' },
+        ]);
+      }),
+      { tokenizer: { apply_chat_template: () => 'prompt' } },
+    );
+    mocks.pipeline.mockResolvedValue(generator);
+    const backend = new TransformersBackend();
+    await backend.load(
+      { backend: 'transformers', model: 'auto', device: 'wasm', language: 'en' },
+      vi.fn(),
+    );
+    await expect(backend.generate('She go home.', controller.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(generator.mock.calls[0]?.[1].stopping_criteria.interrupted).toBe(true);
+    await expect(backend.generate('She go home.', new AbortController().signal)).resolves.toBe(
+      'She goes home.',
+    );
+    expect(mocks.pipeline).toHaveBeenCalledOnce();
     await backend.dispose();
   });
 
@@ -224,7 +261,11 @@ describe('downloadTransformersModel', () => {
       'onnx-community/Qwen3.5-0.8B-ONNX': [],
       'onnx-community/Qwen3-0.6B-ONNX': [],
     });
-    mocks.pipeline.mockResolvedValue({});
+    const modes: boolean[] = [];
+    mocks.pipeline.mockImplementation(() => {
+      modes.push(env.allowRemoteModels);
+      return Promise.resolve({});
+    });
     const backend = new TransformersBackend();
 
     await backend.load(
@@ -244,6 +285,40 @@ describe('downloadTransformersModel', () => {
       expect.objectContaining({ local_files_only: true }),
     );
     expect(mocks.markModelDownloadStarted).not.toHaveBeenCalled();
+    expect(modes).toEqual([false]);
+    expect(env.allowRemoteModels).toBe(true);
+    expect(env.allowLocalModels).toBe(false);
+  });
+
+  it('keeps all warmup retries offline but permits a real check to repair an evicted file', async () => {
+    const preset = getPreset('qwen3-0.6b')!;
+    const config = {
+      backend: 'transformers',
+      model: preset.id,
+      device: 'wasm',
+      language: 'en',
+    } as const;
+    mocks.listCompletedModelDevices.mockResolvedValue({ [preset.modelId]: ['wasm'] });
+    const remoteMetadata = vi.fn();
+    mocks.pipeline.mockImplementation(() => {
+      // Transformers.js probes metadata without forwarding local_files_only.
+      if (!env.allowRemoteModels) return Promise.reject(new Error('Missing cached file'));
+      remoteMetadata();
+      return Promise.resolve({});
+    });
+    const backend = new TransformersBackend();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await expect(backend.load(config, vi.fn(), { cacheOnly: true })).rejects.toThrow(
+        'incomplete',
+      );
+      expect(remoteMetadata).not.toHaveBeenCalled();
+      expect(mocks.markModelDownloadStarted).not.toHaveBeenCalled();
+      await expect(backend.load(config, vi.fn())).resolves.toMatchObject({ device: 'wasm' });
+      expect(remoteMetadata).toHaveBeenCalledOnce();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('does not invalidate a completed cache when its load is cancelled', async () => {

@@ -118,4 +118,56 @@ describe('service worker routing', () => {
     });
     expect(sendMessage).not.toHaveBeenCalled();
   });
+
+  it('does not start a runner for a check cancelled while waiting for settings', async () => {
+    const { dispatch, sendMessage } = await worker();
+    const checking = dispatch({ ...request, type: 'check' }, site);
+    const cancel = {
+      type: 'check:cancel',
+      target: 'background',
+      requestId: request.requestId,
+    } as const;
+    await expect(dispatch(cancel, site)).resolves.toEqual({ cancelled: true });
+    const result = await checking;
+    expect(result).toHaveProperty('error');
+    expect(sendMessage).not.toHaveBeenCalled();
+    await expect(dispatch(cancel, site)).resolves.toEqual({ cancelled: false });
+  });
+
+  it('forwards cancellation only from the document that owns active inference', async () => {
+    const { dispatch, sendMessage } = await worker();
+    let finish: ((value: unknown) => void) | undefined;
+    sendMessage
+      .mockResolvedValueOnce({ ok: true })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      )
+      .mockResolvedValue({ cancelled: true });
+    const checking = dispatch({ ...request, type: 'check' }, site);
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2));
+    const cancel = {
+      type: 'check:cancel',
+      target: 'background',
+      requestId: request.requestId,
+    } as const;
+    await expect(dispatch(cancel, { ...site, tab: { ...site.tab, id: 2 } })).resolves.toEqual({
+      cancelled: false,
+    });
+    await expect(dispatch(cancel, popup)).resolves.toEqual({ cancelled: false });
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+    await expect(dispatch(cancel, site)).resolves.toEqual({ cancelled: true });
+    const forwarded = sendMessage.mock.calls[1]?.[0];
+    if (forwarded?.type !== 'check') throw new Error('Expected an offscreen check');
+    expect(sendMessage).toHaveBeenLastCalledWith({
+      ...cancel,
+      target: 'offscreen',
+      requestId: forwarded.requestId,
+    });
+    finish?.({ corrections: [], complete: true });
+    await expect(checking).resolves.toHaveProperty('error');
+    await expect(dispatch(cancel, site)).resolves.toEqual({ cancelled: false });
+  });
 });
